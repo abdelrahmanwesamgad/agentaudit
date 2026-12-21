@@ -1,4 +1,4 @@
-# agentaudit (v0.1, local, unpublished)
+# agentaudit (v0.1)
 
 Read-only audit of how AI coding agents are set up on your own machine or repo.
 `agentaudit scan [PATH] [--json]` reads config files, prints findings with
