@@ -22,3 +22,23 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: clean project passes
+        uses: ./
+        with:
+          path: tests/fixtures/clean
+      - name: risky project fails
+        id: risky
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/demo
+      - run: test "$OUTCOME" = failure
+        env:
+          OUTCOME: ${{ steps.risky.outcome }}
