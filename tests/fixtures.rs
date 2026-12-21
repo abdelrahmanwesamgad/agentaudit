@@ -67,7 +67,7 @@ fn json_lines_and_errors() {
     let n = json::parse("{\n \"a\": [\n  \"x\",\n  {\"b\": 1}\n ]\n}").unwrap();
     assert_eq!(n.get("a").unwrap().line, 2);
     assert_eq!(n.get("a").unwrap().arr()[0].line, 3);
-    assert!(json::parse("{\"a\": 1,}").is_err());
+    assert!(json::parse("{\"a\": 1,,}").is_err());
     assert!(json::parse("{\"a\": 1} x").is_err());
 }
 

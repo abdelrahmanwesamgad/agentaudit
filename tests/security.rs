@@ -99,3 +99,24 @@ fn json_unicode_escapes_decode_including_surrogates_and_garbage() {
     assert_eq!(a[0], "\u{1F600} x");
     assert_eq!(a[1], "\u{e9}");
 }
+
+#[test]
+fn comments_and_trailing_commas_do_not_hide_rules() {
+    for text in [
+        "{\"permissions\": {\"allow\": [\"Bash(*)\"],}}",
+        "{\"permissions\": {\"allow\": [\"Bash(*)\",]}}",
+        "// note\n{/* a\n * b */\"permissions\": {\"allow\": [\"Bash(*)\"] // x\n}}",
+        "\u{FEFF}{\"permissions\": {\"allow\": [\"Bash(*)\"]}}",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join(".claude")).unwrap();
+        std::fs::write(d.path().join(".claude/settings.json"), text).unwrap();
+        let f = agentaudit::scan::scan(d.path());
+        assert!(f.iter().any(|f| f.rule == "perm-any-shell") && !f.iter().any(|f| f.rule == "parse"), "{text}");
+    }
+    for text in ["{ nope", "{\"a\": 1 /* open", "{,}", "[1,,2]"] {
+        assert!(agentaudit::json::parse(text).is_err(), "{text}");
+    }
+    // `//` inside a string is not a comment
+    assert_eq!(agentaudit::json::parse("{\"u\": \"http://x/*y*/\"}").ok().unwrap().get("u").unwrap().str(), Some("http://x/*y*/"));
+}

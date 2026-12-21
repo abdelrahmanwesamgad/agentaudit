@@ -1,4 +1,4 @@
-//! Minimal JSON parser that keeps line numbers. No comments/trailing commas (errors out).
+//! Minimal JSON parser that keeps line numbers. Accepts a BOM, comments and trailing commas, as VS Code-style configs do.
 pub enum V {
     Null,
     Bool(bool),
@@ -63,7 +63,7 @@ struct P<'a> {
 }
 
 pub fn parse(s: &str) -> Result<N, (usize, String)> {
-    let mut p = P { b: s.as_bytes(), i: 0, line: 1 };
+    let mut p = P { b: s.trim_start_matches('\u{FEFF}').as_bytes(), i: 0, line: 1 };
     let n = p.value(0)?;
     p.ws();
     if p.i < p.b.len() {
@@ -81,6 +81,20 @@ impl P<'_> {
             match c {
                 b'\n' => self.line += 1,
                 b' ' | b'\t' | b'\r' => {}
+                b'/' if self.b.get(self.i + 1) == Some(&b'/') => {
+                    while self.b.get(self.i).is_some_and(|c| *c != b'\n') {
+                        self.i += 1;
+                    }
+                    continue;
+                }
+                b'/' if self.b.get(self.i + 1) == Some(&b'*') => {
+                    // unterminated comment: leave it, the caller reports a syntax error
+                    let Some(n) = self.b[self.i + 2..].windows(2).position(|w| w == b"*/") else { break };
+                    let end = self.i + 2 + n + 2;
+                    self.line += self.b[self.i..end].iter().filter(|c| **c == b'\n').count();
+                    self.i = end;
+                    continue;
+                }
                 _ => break,
             }
             self.i += 1;
@@ -156,6 +170,10 @@ impl P<'_> {
                 } else {
                     loop {
                         self.ws();
+                        if self.b.get(self.i) == Some(&b'}') {
+                            self.i += 1; // trailing comma
+                            break;
+                        }
                         if self.b.get(self.i) != Some(&b'"') {
                             return self.err("expected key");
                         }
@@ -190,6 +208,11 @@ impl P<'_> {
                     self.i += 1;
                 } else {
                     loop {
+                        self.ws();
+                        if self.b.get(self.i) == Some(&b']') {
+                            self.i += 1; // trailing comma
+                            break;
+                        }
                         a.push(self.value(depth + 1)?);
                         self.ws();
                         match self.b.get(self.i) {

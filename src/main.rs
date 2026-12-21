@@ -59,7 +59,7 @@ fn main() {
             if json { print_json(&fs) } else { print_table(&fs) }
             exit(if fs.iter().any(|f| f.sev == Sev::High) { 1 } else { 0 });
         }
-        Some("--version") => println!("agentaudit 0.1.0"),
+        Some("--version") => println!("agentaudit {}", env!("CARGO_PKG_VERSION")),
         _ => {
             eprintln!("usage: agentaudit scan [PATH] [--json]\nread-only; exit 1 if any HIGH finding, 2 on usage error");
             exit(2);

@@ -130,7 +130,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         if name.ends_with(".json") {
             match json::parse(&text) {
                 Ok(n) => check_json(&r, &n, &mut out),
-                Err((line, m)) => out.push(Finding { sev: Sev::Low, file: r.clone(), line, rule: "parse", msg: format!("not parsed as JSON ({m}); structural checks skipped"), fix: "fix the syntax (comments/trailing commas are unsupported by this tool)".into() }),
+                Err((line, m)) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "parse", msg: format!("not parsed as JSON ({m}); structural checks skipped"), fix: "fix the syntax, then scan again".into() }),
             }
         }
         if is_repo && is_env(&name) && !is_env_template(&name) && !ignored(&pats, &r) {

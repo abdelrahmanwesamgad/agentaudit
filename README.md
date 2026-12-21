@@ -38,7 +38,7 @@ A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.jso
 - Not a vulnerability scanner: it does not look inside MCP packages or know which versions are malicious. "Pinned" only means a version is written down.
 - Heuristics. False positives (high-entropy path-like tokens) and false negatives (secrets in unusual shapes, obfuscated commands, rules phrased in a way the string matching misses) both happen. Absence of findings is not a clean bill of health.
 - Permission rules are matched as strings, not evaluated the way the agent evaluates them. `deny` and `ask` lists are not used to cancel an `allow`, so a risky allow that a deny covers is still reported.
-- JSON only through a strict parser: comments or trailing commas give a LOW "not parsed" finding and skip structural checks (the secret scan still runs). TOML/YAML configs (Codex `config.toml`, Aider yml) get the secret scan only, no structural checks.
+- JSON may contain comments and trailing commas. A file that still cannot be parsed gives a MEDIUM "not parsed" finding and skips structural checks (the secret scan still runs). TOML/YAML configs (Codex `config.toml`, Aider yml) get the secret scan only, no structural checks.
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
 - `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
 - Inside agent directories only top-level files are read (no transcripts, plugin caches). Symlinks (including a symlinked `.gitignore`) and files over 2 MB are skipped, silently; unreadable files are skipped silently too. Invalid UTF-8 is read lossily.
