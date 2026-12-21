@@ -13,6 +13,24 @@ cargo install --locked --git https://github.com/abdelrahmanwesamgad/agentaudit
 
 Needs [Rust](https://rustup.rs). Runs on macOS and Linux.
 
+## Scan every pull request (GitHub Actions)
+
+```yaml
+# .github/workflows/agentaudit.yml
+name: agentaudit
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: abdelrahmanwesamgad/agentaudit@69084f94973941b32d815cde9943bbb66187cf1e # v0.1.2
+```
+
+The job fails on any HIGH finding. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
+
 ## What it checks
 
 | Area | Examples |
