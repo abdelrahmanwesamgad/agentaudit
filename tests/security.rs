@@ -94,7 +94,7 @@ fn terminal_escapes_from_scanned_files_are_not_printed() {
 #[test]
 fn json_unicode_escapes_decode_including_surrogates_and_garbage() {
     let n = agentaudit::json::parse(r#"["\ud83d\ude00 x", "\u00e9", "\ud83d", "\u12", "\uZZZZ"]"#);
-    let n = n.ok().expect("must parse without panicking");
+    let n = n.expect("must parse without panicking");
     let a: Vec<&str> = n.arr().iter().filter_map(|x| x.str()).collect();
     assert_eq!(a[0], "\u{1F600} x");
     assert_eq!(a[1], "\u{e9}");
