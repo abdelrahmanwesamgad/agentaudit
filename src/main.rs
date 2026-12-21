@@ -2,6 +2,10 @@ use agentaudit::{scan::scan, Finding, Sev};
 use std::path::PathBuf;
 use std::process::exit;
 
+// std's print macros panic when the reader is gone (`| head`); losing the rest of the text is fine, crashing is not.
+macro_rules! println { ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{}\n", format_args!($($t)*))); }} }
+macro_rules! eprintln { ($($t:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($t)*))); }} }
+
 fn esc(s: &str) -> String {
     let mut o = String::new();
     for c in s.chars() {
