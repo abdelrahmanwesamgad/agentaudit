@@ -115,3 +115,30 @@ fn keys_glued_to_a_name_or_url_are_found() {
         assert!(scan_line(&l).iter().any(|(k, _, strong)| *strong && (k == "github token" || k == "jwt")), "{l}");
     }
 }
+
+#[test]
+fn newer_key_formats() {
+    let keys = ["ghu_", "npm_", "hf_", "gsk_", "shpat_", "dop_v1_", "whsec_"].map(|p| format!("{p}{}", "Fake0123".repeat(9)));
+    for k in keys.iter().map(String::as_str).chain(["ASIAFAKEFAKEFAKEFAKE", "pypi-AgEIfake-fake_fakefakefakefakefakefakefakefakefakefake"]) {
+        assert!(scan_line(&format!("v: {k}")).iter().any(|(.., strong)| *strong), "{k}");
+    }
+    for l in ["hf_transformers_model_loader_for_causal_lm", "npm_config_registry_and_other_long_names", "gsk_a_very_long_function_name_that_goes_on_and_on_and_on"] {
+        assert!(scan_line(l).iter().all(|(.., strong)| !strong), "{l}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn deep_folders_are_scanned_and_closed_ones_named() {
+    let d = tempfile::tempdir().unwrap();
+    let deep = d.path().join("d/".repeat(20));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join(".env.example"), "X=ghp_fakefakefakefakefakefakefakefake1234\n").unwrap();
+    let locked = d.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let f = scan(d.path());
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(f.iter().any(|x| x.rule == "secret"), "{f:?}");
+    assert!(f.len() == 1 || f.iter().any(|x| x.rule == "not-checked" && x.file == "locked"), "{f:?}");
+}

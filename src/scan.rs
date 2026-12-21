@@ -28,8 +28,11 @@ fn unchecked_config(p: &Path) -> bool {
     p.extension().is_some_and(|e| e == "json") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        out.push(dir.to_path_buf()); // `scan` reports it as not checked
+        return;
+    };
     let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     v.sort();
     for p in v {
@@ -45,7 +48,11 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if ft.is_dir() {
             if AGENT_DIRS.contains(&name.as_str()) {
                 // top-level files only (+ cursor rules); skips transcripts, plugin caches, etc.
-                let mut sub: Vec<_> = fs::read_dir(&p).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+                let Ok(rd) = fs::read_dir(&p) else {
+                    out.push(p);
+                    continue;
+                };
+                let mut sub: Vec<_> = rd.flatten().map(|e| e.path()).collect();
                 sub.sort();
                 for f in sub {
                     if small_file(&f) || unchecked_config(&f) {
@@ -56,8 +63,8 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
                         out.extend(rs.into_iter().filter(|r| small_file(r)));
                     }
                 }
-            } else if depth < 8 && !SKIP_DIRS.contains(&name.as_str()) {
-                walk(&p, depth + 1, out);
+            } else if !SKIP_DIRS.contains(&name.as_str()) {
+                walk(&p, out);
             }
         } else if (NAMES.contains(&name.as_str()) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
@@ -108,7 +115,7 @@ pub fn targets(root: &Path) -> Vec<PathBuf> {
     if root.is_file() {
         files.push(root.to_path_buf());
     } else {
-        walk(root, 0, &mut files);
+        walk(root, &mut files);
     }
     files
 }
@@ -126,7 +133,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
     for f in &files {
         let r = rel(base, f);
         let name = f.file_name().unwrap().to_string_lossy().to_string();
-        if !root.is_file() && !small_file(f) {
+        if !root.is_file() && !small_file(f) && !fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()) {
             out.push(Finding { sev: Sev::Medium, file: r, line: 1, rule: "not-checked", msg: "agent config is a symlink or over 2 MB, so it was not checked".into(), fix: "open it (or the file it points to) by hand; in a repo you cloned, treat it as suspicious".into() });
             continue;
         }
