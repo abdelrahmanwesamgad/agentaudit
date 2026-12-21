@@ -5,6 +5,14 @@ Read-only audit of how AI coding agents are set up on your own machine or repo.
 `file:line`, severity and a one-line fix. Exit code 1 if any HIGH finding, 2 on usage error.
 std-only Rust, zero runtime dependencies (`tempfile` is a dev-dependency for tests only). It never executes anything and never opens a network connection.
 
+## Install
+
+```bash
+cargo install --locked --git https://github.com/abdelrahmanwesamgad/agentaudit
+```
+
+Needs [Rust](https://rustup.rs). Runs on macOS and Linux.
+
 ## What it checks
 
 | Area | Examples |
