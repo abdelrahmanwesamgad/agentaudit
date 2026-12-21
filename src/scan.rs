@@ -141,6 +141,9 @@ pub fn scan(root: &Path) -> Vec<Finding> {
             for (kind, len, strong) in scan_line(l) {
                 let (sev, rule, fix) = if env_ignored {
                     (Sev::Low, "secret-in-ignored-env", "ok if never committed; note any agent run here can read it")
+                } else if strong && is_env_template(&name) && kind == "secret-named assignment" {
+                    // only the variable's name says secret, and a template is where placeholders live
+                    (Sev::Medium, "secret-possible", "make sure this is a placeholder; if it is real, rotate it")
                 } else if strong {
                     (Sev::High, "secret", "rotate the key, move it to your OS keychain or env, reference it by name")
                 } else {
@@ -156,7 +159,10 @@ pub fn scan(root: &Path) -> Vec<Finding> {
             }
         }
         if is_repo && is_env(&name) && !is_env_template(&name) && !ignored(&pats, &r) {
-            out.push(Finding { sev: Sev::High, file: r.clone(), line: 1, rule: "gitignore-env", msg: format!("{name} exists but is not in .gitignore"), fix: "add `.env*` (and `!.env.example`) to .gitignore".into() });
+            // committing a `.env.production` with plain settings is a normal convention; one with a secret in it is a leak
+            let leaks = out.iter().any(|x| x.file == r && x.rule == "secret");
+            let (sev, what) = if leaks { (Sev::High, "holds a secret and") } else { (Sev::Medium, "(no secret seen in it)") };
+            out.push(Finding { sev, file: r.clone(), line: 1, rule: "gitignore-env", msg: format!("{name} {what} is not in .gitignore"), fix: "add `.env*` (and `!.env.example`) to .gitignore".into() });
         }
         if is_repo && r.ends_with(".claude/settings.local.json") && !ignored(&pats, &r) {
             out.push(Finding { sev: Sev::Medium, file: r.clone(), line: 1, rule: "gitignore-agent-state", msg: "settings.local.json is per-user but not in .gitignore".into(), fix: "add `.claude/settings.local.json` to .gitignore".into() });

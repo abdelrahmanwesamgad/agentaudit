@@ -85,3 +85,33 @@ fn cli_exit_codes_and_json() {
     assert_eq!(u.status.code(), Some(2));
     assert!(Sev::High > Sev::Medium);
 }
+
+#[test]
+fn normal_setups_are_not_high() {
+    let d = tempfile::tempdir().unwrap();
+    let w = |n: &str, c: &str| std::fs::write(d.path().join(n), c).unwrap();
+    w(".gitignore", "target\n");
+    w(".mcp.json", r#"{"mcpServers":{"a":{"type":"http","url":"https://mcp.example.com/mcp"}}}"#);
+    w(".env.production", "API_URL=https://api.example.com\n");
+    w(".env.example", "DJANGO_SECRET_KEY=local-only-change-me\n");
+    let f = scan(d.path());
+    let sev = |rule: &str| f.iter().find(|x| x.rule == rule).unwrap().sev;
+    assert!(sev("mcp-no-auth") == Sev::Low && sev("gitignore-env") == Sev::Medium && sev("secret-possible") == Sev::Medium, "{f:?}");
+    assert!(f.iter().all(|x| x.sev != Sev::High), "{f:?}");
+
+    // the same files with a real-looking key are
+    w(".env.production", "PAYMENT=sk-fake-DEMO-0123456789abcdef\n");
+    w(".env.example", "PAYMENT=sk-fake-DEMO-0123456789abcdef\n");
+    let f = scan(d.path());
+    for (rule, file) in [("gitignore-env", ".env.production"), ("secret", ".env.production"), ("secret", ".env.example")] {
+        assert!(f.iter().any(|x| x.rule == rule && x.file == file && x.sev == Sev::High), "{rule} {file}: {f:?}");
+    }
+}
+
+#[test]
+fn keys_glued_to_a_name_or_url_are_found() {
+    let t = "ghp_fakefakefakefakefakefakefakefake1234";
+    for l in [format!("X={t}"), format!("curl https://x.invalid/?a={t}"), format!("git clone https://{t}@github.invalid/a/b"), "u=eyJfake.eyJfake0123456789abcdef.fakefake".into()] {
+        assert!(scan_line(&l).iter().any(|(k, _, strong)| *strong && (k == "github token" || k == "jwt")), "{l}");
+    }
+}

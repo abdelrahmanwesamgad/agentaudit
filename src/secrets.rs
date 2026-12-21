@@ -48,9 +48,11 @@ pub fn scan_line(line: &str) -> Vec<(String, usize, bool)> {
         }
     }
     for tok in line.split(|c: char| !is_tok(c)).filter(|t| t.len() >= 20) {
-        if let Some((_, _, k)) = PREFIXES.iter().find(|(p, n, _)| tok.starts_with(p) && tok.len() >= *n) {
+        // `NAME=sk-...` and `https://ghp_...@host` are one token
+        let parts = || tok.split(['=', '/']);
+        if let Some((_, _, k)) = PREFIXES.iter().find(|(p, n, _)| parts().any(|t| t.starts_with(p) && t.len() >= *n)) {
             out.push((k.to_string(), tok.len(), true));
-        } else if tok.starts_with("eyJ") && tok.matches('.').count() == 2 && tok.len() >= 30 {
+        } else if parts().any(|t| t.starts_with("eyJ") && t.matches('.').count() == 2 && t.len() >= 30) {
             out.push(("jwt".to_string(), tok.len(), true));
         } else if tok.len() >= 32
             && tok.chars().any(|c| c.is_ascii_digit())

@@ -135,8 +135,8 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
             || s.get("oauth").is_some()
             || url.contains('?') && ["token=", "key=", "auth="].iter().any(|w| lu.contains(w));
         if !has_auth {
-            let sev = if local { Sev::Low } else { Sev::High };
-            add(out, sev, file, line, "mcp-no-auth", format!("http server `{name}` has no auth header configured"), "add an Authorization header from an env var; or confirm the server enforces OAuth itself");
+            // LOW: most remote servers sign in with OAuth, which leaves nothing in the config
+            add(out, Sev::Low, file, line, "mcp-no-auth", format!("http server `{name}` has no auth header configured"), "fine if it is public or signs you in with OAuth; otherwise add an Authorization header from an env var");
         }
         if url.contains('?') && ["token=", "key=", "secret=", "password="].iter().any(|w| lu.contains(w)) {
             add(out, Sev::High, file, line, "mcp-literal-secret", format!("server `{name}` url carries a credential in the query string"), "move it to an Authorization header from an env var");
