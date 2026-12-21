@@ -13,6 +13,14 @@ cargo install --locked --git https://github.com/abdelrahmanwesamgad/agentaudit
 
 Needs [Rust](https://rustup.rs). Runs on macOS and Linux.
 
+Without Rust, download the release binary (macOS, or Linux on x86_64) and check it against its published checksum:
+
+```bash
+t=$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-musl)
+curl -fsSL --remote-name-all https://github.com/abdelrahmanwesamgad/agentaudit/releases/latest/download/agentaudit-$t.tar.gz{,.sha256}
+shasum -a 256 -c agentaudit-$t.tar.gz.sha256 && tar -xzf agentaudit-$t.tar.gz && ./agentaudit --version
+```
+
 ## Scan every pull request (GitHub Actions)
 
 ```yaml
