@@ -9,7 +9,7 @@ fn esc(s: &str) -> String {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
             '\n' => o.push_str("\\n"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_control() => o.push_str(&format!("\\u{:04x}", c as u32)),
             c => o.push(c),
         }
     }
@@ -23,14 +23,20 @@ fn print_json(fs: &[Finding]) {
     println!("[\n{}\n]", items.join(",\n"));
 }
 
+/// Findings echo text from the audited files (paths, server names, rules): no raw control characters on a terminal.
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+}
+
 fn print_table(fs: &[Finding]) {
+    let fs: Vec<Finding> = fs.iter().map(|f| Finding { file: clean(&f.file), msg: clean(&f.msg), fix: clean(&f.fix), ..f.clone() }).collect();
     if fs.is_empty() {
         println!("no findings");
         return;
     }
     let w = fs.iter().map(|f| f.file.len() + 1 + f.line.to_string().len()).max().unwrap();
     println!("{:<6}  {:<w$}  {:<22}  FINDING", "SEV", "LOCATION", "RULE");
-    for f in fs {
+    for f in &fs {
         println!("{:<6}  {:<w$}  {:<22}  {}", f.sev.name(), format!("{}:{}", f.file, f.line), f.rule, f.msg);
         println!("{:<6}  {:<w$}  {:<22}  fix: {}", "", "", "", f.fix);
     }

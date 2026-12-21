@@ -15,7 +15,8 @@ pub struct N {
 impl N {
     pub fn get(&self, k: &str) -> Option<&N> {
         match &self.v {
-            V::Obj(o) => o.iter().find(|(key, _)| key == k).map(|(_, n)| n),
+            // last duplicate wins, like JSON.parse: the agent sees that one
+            V::Obj(o) => o.iter().rev().find(|(key, _)| key == k).map(|(_, n)| n),
             _ => None,
         }
     }
@@ -93,6 +94,12 @@ impl P<'_> {
             self.err("bad literal")
         }
     }
+    fn hex4(&mut self) -> Option<u32> {
+        let h = self.b.get(self.i..self.i + 4)?;
+        let v = u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?;
+        self.i += 4;
+        Some(v)
+    }
     fn string(&mut self) -> Result<String, (usize, String)> {
         self.i += 1;
         let mut out = vec![];
@@ -111,9 +118,19 @@ impl P<'_> {
                         b'r' => out.push(b'\r'),
                         b'b' | b'f' => out.push(b' '),
                         b'u' => {
-                            // shortcut: \uXXXX becomes '?', fine for auditing
-                            self.i = (self.i + 4).min(self.b.len());
-                            out.push(b'?');
+                            let c = self.hex4().map(|hi| {
+                                if (0xD800..0xDC00).contains(&hi) && self.b[self.i..].starts_with(b"\\u") {
+                                    let save = self.i;
+                                    self.i += 2;
+                                    match self.hex4() {
+                                        Some(lo) if (0xDC00..0xE000).contains(&lo) => return 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00),
+                                        _ => self.i = save,
+                                    }
+                                }
+                                hi
+                            });
+                            let ch = c.and_then(char::from_u32).unwrap_or('\u{FFFD}');
+                            out.extend_from_slice(ch.to_string().as_bytes());
                         }
                         other => out.push(other),
                     }

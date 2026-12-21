@@ -3,7 +3,7 @@
 Read-only audit of how AI coding agents are set up on your own machine or repo.
 `agentaudit scan [PATH] [--json]` reads config files, prints findings with
 `file:line`, severity and a one-line fix. Exit code 1 if any HIGH finding, 2 on usage error.
-std-only Rust, zero dependencies. It never executes anything and never opens a network connection.
+std-only Rust, zero runtime dependencies (`tempfile` is a dev-dependency for tests only). It never executes anything and never opens a network connection.
 
 ## What it checks
 
@@ -33,7 +33,8 @@ A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.jso
 - JSON only through a strict parser: comments or trailing commas give a LOW "not parsed" finding and skip structural checks (the secret scan still runs). TOML/YAML configs (Codex `config.toml`, Aider yml) get the secret scan only, no structural checks.
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
 - `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
-- Inside agent directories only top-level files are read (no transcripts, plugin caches). Symlinks and files over 2 MB are skipped. Not tested on Windows.
+- Inside agent directories only top-level files are read (no transcripts, plugin caches). Symlinks (including a symlinked `.gitignore`) and files over 2 MB are skipped, silently; unreadable files are skipped silently too. Invalid UTF-8 is read lossily.
+- Scanned files are treated as hostile: the `.gitignore` matcher is linear-time per pattern (at most 10,000 patterns), `\uXXXX` escapes are decoded, the last duplicate JSON key wins (as in `JSON.parse`), and control characters in printed findings are replaced with `?`. Not tested on Windows.
 - A literal secret in an ignored `.env` is reported LOW, not zero: any agent running there can read it.
 - Rule names and severities are my judgment, not a standard. Not independently validated against other tools.
 

@@ -19,7 +19,8 @@ fn is_env_template(n: &str) -> bool {
 }
 
 fn small_file(p: &Path) -> bool {
-    fs::metadata(p).map(|m| m.is_file() && m.len() <= MAX_BYTES).unwrap_or(false)
+    // symlink_metadata: a symlink (to a secret elsewhere, a FIFO, /dev/zero) is never read
+    fs::symlink_metadata(p).map(|m| m.is_file() && m.len() <= MAX_BYTES).unwrap_or(false)
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -40,7 +41,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
                 for f in sub {
                     if small_file(&f) {
                         out.push(f);
-                    } else if f.ends_with("rules") {
+                    } else if f.ends_with("rules") && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
                         let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                         rs.sort();
                         out.extend(rs.into_iter().filter(|r| small_file(r)));
@@ -56,13 +57,25 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 }
 
 /// Tiny .gitignore matcher: `*` wildcard, leading `/`, trailing `/`; negation and `**` not supported.
+/// Iterative with one backtrack point, O(len(p) * len(s)): the .gitignore of an audited repo is hostile input.
 fn glob(p: &[u8], s: &[u8]) -> bool {
-    match (p.first(), s.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => glob(&p[1..], s) || (!s.is_empty() && glob(p, &s[1..])),
-        (Some(a), Some(b)) if a == b => glob(&p[1..], &s[1..]),
-        _ => false,
+    let (mut pi, mut si, mut star) = (0, 0, None::<(usize, usize)>);
+    while si < s.len() {
+        if p.get(pi) == Some(&b'*') {
+            star = Some((pi, si));
+            pi += 1;
+        } else if p.get(pi) == Some(&s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
     }
+    p[pi..].iter().all(|&c| c == b'*')
 }
 fn ignored(pats: &[String], rel: &str) -> bool {
     let base = rel.rsplit('/').next().unwrap_or(rel);
@@ -90,15 +103,17 @@ pub fn scan(root: &Path) -> Vec<Finding> {
     let base = if root.is_file() { root.parent().unwrap_or(root) } else { root };
     let gi_path = base.join(".gitignore");
     let is_repo = base.join(".git").exists() || gi_path.exists();
-    let pats: Vec<String> = fs::read_to_string(&gi_path)
-        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!')).map(String::from).collect())
+    let pats: Vec<String> = if small_file(&gi_path) { fs::read_to_string(&gi_path).ok() } else { None }
+        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!')).take(10_000).map(String::from).collect())
         .unwrap_or_default();
 
     let mut out: Vec<Finding> = vec![];
     for f in &files {
         let r = rel(base, f);
         let name = f.file_name().unwrap().to_string_lossy().to_string();
-        let Ok(text) = fs::read_to_string(f) else { continue };
+        // lossy: one invalid byte must not make a file (and its secrets) invisible
+        let Ok(bytes) = fs::read(f) else { continue };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {

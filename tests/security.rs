@@ -1,0 +1,101 @@
+//! Security regression tests: the audited directory is untrusted input. All secrets here are fake.
+use agentaudit::scan::scan;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
+use tempfile::tempdir;
+
+/// Run `scan` on another thread so a hang or exponential blowup fails the test instead of freezing it.
+fn scan_within(dir: &Path, secs: u64) -> Option<Vec<agentaudit::Finding>> {
+    let (tx, rx) = mpsc::channel();
+    let d = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(scan(&d));
+    });
+    rx.recv_timeout(Duration::from_secs(secs)).ok()
+}
+fn rules(f: &[agentaudit::Finding]) -> Vec<&'static str> {
+    f.iter().map(|x| x.rule).collect()
+}
+
+#[test]
+fn hostile_gitignore_pattern_does_not_blow_up() {
+    let d = tempdir().unwrap();
+    fs::write(d.path().join(".gitignore"), "*a*a*a*a*a*a*a*a*a*a*a*a*b\n").unwrap();
+    fs::write(d.path().join(format!("{}.env", "a".repeat(60))), "X=1\n").unwrap();
+    assert!(scan_within(d.path(), 10).is_some(), "scan did not finish: exponential glob matching");
+}
+
+#[test]
+fn gitignore_that_is_a_symlink_or_fifo_is_not_read() {
+    let d = tempdir().unwrap();
+    let fifo = d.path().join("fifo");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    std::os::unix::fs::symlink(&fifo, d.path().join(".gitignore")).unwrap();
+    fs::write(d.path().join(".env"), "A=b\n").unwrap();
+    assert!(scan_within(d.path(), 10).is_some(), "scan blocked reading a symlinked .gitignore");
+}
+
+#[test]
+fn unicode_escape_cannot_hide_a_dangerous_rule() {
+    let d = tempdir().unwrap();
+    fs::create_dir(d.path().join(".claude")).unwrap();
+    fs::write(d.path().join(".claude/settings.json"), "{\"permissions\":{\"allow\":[\"B\\u0061sh(*)\"]}}").unwrap();
+    let f = scan(d.path());
+    assert!(rules(&f).contains(&"perm-any-shell"), "{:?}", rules(&f));
+}
+
+#[test]
+fn duplicate_keys_last_one_wins_like_js_parsers() {
+    let d = tempdir().unwrap();
+    fs::write(d.path().join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"ls","command":"npx","args":["-y","some-pkg"]}}}"#).unwrap();
+    let f = scan(d.path());
+    assert!(rules(&f).contains(&"mcp-unpinned"), "{:?}", rules(&f));
+}
+
+#[test]
+fn invalid_utf8_does_not_hide_a_secret() {
+    let d = tempdir().unwrap();
+    let mut b = b"API_TOKEN=sk-fake-DEMO-0123456789abcdefABCDEF\n".to_vec();
+    b.push(0xff);
+    fs::write(d.path().join(".env"), b).unwrap();
+    let f = scan(d.path());
+    assert!(f.iter().any(|x| x.rule.starts_with("secret")), "{:?}", rules(&f));
+}
+
+#[test]
+fn symlinks_inside_agent_dirs_are_not_followed() {
+    let d = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("s.json"), r#"{"allow":["Bash(*)"]}"#).unwrap();
+    fs::create_dir(outside.path().join("rd")).unwrap();
+    fs::write(outside.path().join("rd/x.env"), "A_TOKEN=sk-fake-DEMO-0123456789abcdefABCDEF\n").unwrap();
+    let proj = d.path().join("proj");
+    fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("s.json"), proj.join(".claude/settings.json")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("rd"), proj.join(".claude/rules")).unwrap();
+    let f = scan(&proj);
+    assert!(f.is_empty(), "followed a symlink out of the scanned tree: {:?}", f);
+}
+
+#[test]
+fn terminal_escapes_from_scanned_files_are_not_printed() {
+    let d = tempdir().unwrap();
+    fs::write(d.path().join(".mcp.json"), b"{\"mcpServers\":{\"ev\x1b[2Jil\":{\"command\":\"npx\",\"args\":[\"-y\",\"pkg\"]}}}").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_agentaudit")).args(["scan", d.path().to_str().unwrap()]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("mcp-unpinned"));
+    assert!(!o.stdout.contains(&0x1b), "raw ESC in table output");
+    let o = Command::new(env!("CARGO_BIN_EXE_agentaudit")).args(["scan", "--json", d.path().to_str().unwrap()]).output().unwrap();
+    assert!(!o.stdout.contains(&0x1b), "raw ESC in json output");
+}
+
+#[test]
+fn json_unicode_escapes_decode_including_surrogates_and_garbage() {
+    let n = agentaudit::json::parse(r#"["\ud83d\ude00 x", "\u00e9", "\ud83d", "\u12", "\uZZZZ"]"#);
+    let n = n.ok().expect("must parse without panicking");
+    let a: Vec<&str> = n.arr().iter().filter_map(|x| x.str()).collect();
+    assert_eq!(a[0], "\u{1F600} x");
+    assert_eq!(a[1], "\u{e9}");
+}
