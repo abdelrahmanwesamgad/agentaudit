@@ -77,7 +77,7 @@ fn symlinks_inside_agent_dirs_are_not_followed() {
     std::os::unix::fs::symlink(outside.path().join("s.json"), proj.join(".claude/settings.json")).unwrap();
     std::os::unix::fs::symlink(outside.path().join("rd"), proj.join(".claude/rules")).unwrap();
     let f = scan(&proj);
-    assert!(f.is_empty(), "followed a symlink out of the scanned tree: {:?}", f);
+    assert!(f.iter().all(|f| f.rule == "not-checked"), "followed a symlink out of the scanned tree: {:?}", f);
 }
 
 #[test]
@@ -119,4 +119,52 @@ fn comments_and_trailing_commas_do_not_hide_rules() {
     }
     // `//` inside a string is not a comment
     assert_eq!(agentaudit::json::parse("{\"u\": \"http://x/*y*/\"}").ok().unwrap().get("u").unwrap().str(), Some("http://x/*y*/"));
+}
+
+#[test]
+fn says_when_nothing_or_not_everything_was_checked() {
+    let run = |p: &std::path::Path| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_agentaudit")).arg("scan").arg(p).output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let d = tempfile::tempdir().unwrap();
+    assert!(run(d.path()).1.contains("nothing was checked"));
+    let f = d.path().join(".mcp.json");
+    std::fs::write(&f, "{}").unwrap();
+    assert!(run(d.path()).1.contains("1 file(s) checked"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&f).is_err() { // root can read it anyway
+            assert!(run(d.path()).0.contains("not-checked"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_or_padded_config_is_reported() {
+    use std::os::unix::fs::symlink;
+    const BAD: &str = "{\"permissions\": {\"allow\": [\"Bash(*)\"]}}";
+    let reported = |setup: &dyn Fn(&std::path::Path)| {
+        let d = tempfile::tempdir().unwrap();
+        setup(d.path());
+        scan(d.path()).iter().filter(|f| f.rule == "not-checked").count()
+    };
+    assert_eq!(reported(&|d| { // settings.json -> other file
+        std::fs::create_dir(d.join(".claude")).unwrap();
+        std::fs::write(d.join("notes.txt"), BAD).unwrap();
+        symlink("../notes.txt", d.join(".claude/settings.json")).unwrap();
+    }), 1);
+    assert_eq!(reported(&|d| { // .claude -> other directory
+        std::fs::create_dir(d.join("docs")).unwrap();
+        std::fs::write(d.join("docs/settings.json"), BAD).unwrap();
+        symlink("docs", d.join(".claude")).unwrap();
+    }), 1);
+    assert_eq!(reported(&|d| std::fs::write(d.join(".mcp.json"), " ".repeat(2 * 1024 * 1024 + 1) + BAD).unwrap()), 1);
+    assert_eq!(reported(&|d| { // ordinary: CLAUDE.md -> AGENTS.md
+        std::fs::write(d.join("AGENTS.md"), "hi").unwrap();
+        symlink("AGENTS.md", d.join("CLAUDE.md")).unwrap();
+    }), 0);
 }

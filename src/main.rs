@@ -57,6 +57,10 @@ fn main() {
             }
             let fs = scan(&path);
             if json { print_json(&fs) } else { print_table(&fs) }
+            match agentaudit::scan::targets(&path).len() {
+                0 => eprintln!("agentaudit: no agent config files found under {}, so nothing was checked", clean(&path.to_string_lossy())),
+                n => eprintln!("{n} file(s) checked"),
+            }
             exit(if fs.iter().any(|f| f.sev == Sev::High) { 1 } else { 0 });
         }
         Some("--version") => println!("agentaudit {}", env!("CARGO_PKG_VERSION")),

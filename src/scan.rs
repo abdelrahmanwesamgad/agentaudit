@@ -23,6 +23,11 @@ fn small_file(p: &Path) -> bool {
     fs::symlink_metadata(p).map(|m| m.is_file() && m.len() <= MAX_BYTES).unwrap_or(false)
 }
 
+/// Config an agent would load but `small_file` refuses (symlink, over the size cap): listed so the scan can say it was not checked.
+fn unchecked_config(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "json") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
 fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
@@ -31,6 +36,10 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let name = p.file_name().unwrap().to_string_lossy().to_string();
         let Ok(ft) = fs::symlink_metadata(&p).map(|m| m.file_type()) else { continue };
         if ft.is_symlink() {
+            // CLAUDE.md -> AGENTS.md style links are common and harmless; linked config is not
+            if AGENT_DIRS.contains(&name.as_str()) || (NAMES.contains(&name.as_str()) && unchecked_config(&p)) {
+                out.push(p);
+            }
             continue;
         }
         if ft.is_dir() {
@@ -39,7 +48,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
                 let mut sub: Vec<_> = fs::read_dir(&p).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                 sub.sort();
                 for f in sub {
-                    if small_file(&f) {
+                    if small_file(&f) || unchecked_config(&f) {
                         out.push(f);
                     } else if f.ends_with("rules") && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
                         let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
@@ -50,7 +59,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             } else if depth < 8 && !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, depth + 1, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || is_env(&name) || name.starts_with(".aider")) && small_file(&p) {
+        } else if (NAMES.contains(&name.as_str()) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -93,13 +102,19 @@ fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root).unwrap_or(p).to_string_lossy().to_string()
 }
 
-pub fn scan(root: &Path) -> Vec<Finding> {
+/// The agent config, env and history files a scan of `root` looks at.
+pub fn targets(root: &Path) -> Vec<PathBuf> {
     let mut files = vec![];
     if root.is_file() {
         files.push(root.to_path_buf());
     } else {
         walk(root, 0, &mut files);
     }
+    files
+}
+
+pub fn scan(root: &Path) -> Vec<Finding> {
+    let files = targets(root);
     let base = if root.is_file() { root.parent().unwrap_or(root) } else { root };
     let gi_path = base.join(".gitignore");
     let is_repo = base.join(".git").exists() || gi_path.exists();
@@ -111,8 +126,15 @@ pub fn scan(root: &Path) -> Vec<Finding> {
     for f in &files {
         let r = rel(base, f);
         let name = f.file_name().unwrap().to_string_lossy().to_string();
+        if !root.is_file() && !small_file(f) {
+            out.push(Finding { sev: Sev::Medium, file: r, line: 1, rule: "not-checked", msg: "agent config is a symlink or over 2 MB, so it was not checked".into(), fix: "open it (or the file it points to) by hand; in a repo you cloned, treat it as suspicious".into() });
+            continue;
+        }
         // lossy: one invalid byte must not make a file (and its secrets) invisible
-        let Ok(bytes) = fs::read(f) else { continue };
+        let Ok(bytes) = fs::read(f) else {
+            out.push(Finding { sev: Sev::Medium, file: r, line: 1, rule: "not-checked", msg: "could not be read, so it was not checked".into(), fix: "check the file's permissions, then scan again".into() });
+            continue;
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         for (i, l) in text.lines().enumerate() {
