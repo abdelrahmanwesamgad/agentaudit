@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "fs": { "command": "npx", "args": ["-y", "@example/server-filesystem", "/"] },
+    "tools": { "command": "uvx", "args": ["some-mcp-tool"] },
+    "remote": { "type": "http", "url": "https://mcp.example.invalid/mcp" },
+    "plain": {
+      "type": "sse",
+      "url": "http://mcp.example.invalid/sse",
+      "headers": { "Authorization": "Bearer fake-DEMO-token-0123456789" }
+    },
+    "db": {
+      "command": "npx",
+      "args": ["-y", "@example/db@1.2.3"],
+      "env": { "DB_PASSWORD": "fake-DEMO-password-0123456789" }
+    }
+  }
+}

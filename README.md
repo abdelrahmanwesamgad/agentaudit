@@ -1,0 +1,47 @@
+# agentaudit (v0.1, local, unpublished)
+
+Read-only audit of how AI coding agents are set up on your own machine or repo.
+`agentaudit scan [PATH] [--json]` reads config files, prints findings with
+`file:line`, severity and a one-line fix. Exit code 1 if any HIGH finding, 2 on usage error.
+std-only Rust, zero dependencies. It never executes anything and never opens a network connection.
+
+## What it checks
+
+| Area | Examples |
+|---|---|
+| Secrets in agent/env files | known key prefixes, JWTs, private keys, secret-named assignments, high-entropy strings. Prints kind and length only, never the value. |
+| Claude Code `.claude/settings*.json` (and any JSON with `allow` / `allowedTools` / `hooks`) | `Bash(*)`, curl-pipe-sh, `rm -rf`, force push, sudo, `bash -c`, reads of `~/.ssh` / `.aws` / `.env`, `defaultMode: bypassPermissions`, `skipDangerousModePermissionPrompt`, `enableAllProjectMcpServers`, hooks running shell (HIGH when piping to a shell / eval / base64 payloads) |
+| MCP configs (`.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`, `.cursor/*`, `.vscode/mcp.json`) | unpinned `npx`/`bunx`/`uvx`/`pnpm dlx`/`pipx run` packages, remote http servers without an auth header, plain `http://` to a remote host, filesystem roots of `/`, `~`, `$HOME`, `/Users/x`, literal secrets in `env`/`headers`/URL query |
+| `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
+
+Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.aider*`, plus the top-level files of `.claude/`, `.cursor/` (+ `rules/`),
+`.codex/`, `.gemini/`, `.windsurf/`, `.continue/`, `.roo/`, `.cline/`.
+
+## Threat model
+
+You, on your own box: a coding agent (or a prompt-injected page it reads) can act with whatever
+your config allows. Loose allow rules, unpinned MCP packages, over-broad filesystem roots and
+secrets lying in files the agent can read turn a bad prompt into code execution or key theft.
+A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.json`, so run it on repos you did not write.
+
+## What it does NOT check (honest limits)
+
+- Not a vulnerability scanner: it does not look inside MCP packages or know which versions are malicious. "Pinned" only means a version is written down.
+- Heuristics. False positives (high-entropy path-like tokens) and false negatives (secrets in unusual shapes, obfuscated commands, rules phrased in a way the string matching misses) both happen. Absence of findings is not a clean bill of health.
+- Permission rules are matched as strings, not evaluated the way the agent evaluates them. `deny` and `ask` lists are not used to cancel an `allow`, so a risky allow that a deny covers is still reported.
+- JSON only through a strict parser: comments or trailing commas give a LOW "not parsed" finding and skip structural checks (the secret scan still runs). TOML/YAML configs (Codex `config.toml`, Aider yml) get the secret scan only, no structural checks.
+- Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
+- `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
+- Inside agent directories only top-level files are read (no transcripts, plugin caches). Symlinks and files over 2 MB are skipped. Not tested on Windows.
+- A literal secret in an ignored `.env` is reported LOW, not zero: any agent running there can read it.
+- Rule names and severities are my judgment, not a standard. Not independently validated against other tools.
+
+## Build and test
+
+    cargo build --release
+    cargo test --release
+    ./target/release/agentaudit scan tests/fixtures/demo   # exit 1, fake secrets only
+    ./target/release/agentaudit scan tests/fixtures/clean  # exit 0
+
+All secrets in `tests/fixtures` are fake (`sk-fake-DEMO-...`). License: MIT.

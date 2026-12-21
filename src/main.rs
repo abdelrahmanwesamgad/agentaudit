@@ -1,0 +1,62 @@
+use agentaudit::{scan::scan, Finding, Sev};
+use std::path::PathBuf;
+use std::process::exit;
+
+fn esc(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn print_json(fs: &[Finding]) {
+    let items: Vec<String> = fs.iter().map(|f| format!(
+        "  {{\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"rule\":\"{}\",\"message\":\"{}\",\"fix\":\"{}\"}}",
+        f.sev.name(), esc(&f.file), f.line, f.rule, esc(&f.msg), esc(&f.fix))).collect();
+    println!("[\n{}\n]", items.join(",\n"));
+}
+
+fn print_table(fs: &[Finding]) {
+    if fs.is_empty() {
+        println!("no findings");
+        return;
+    }
+    let w = fs.iter().map(|f| f.file.len() + 1 + f.line.to_string().len()).max().unwrap();
+    println!("{:<6}  {:<w$}  {:<22}  FINDING", "SEV", "LOCATION", "RULE");
+    for f in fs {
+        println!("{:<6}  {:<w$}  {:<22}  {}", f.sev.name(), format!("{}:{}", f.file, f.line), f.rule, f.msg);
+        println!("{:<6}  {:<w$}  {:<22}  fix: {}", "", "", "", f.fix);
+    }
+    let c = |s| fs.iter().filter(|f| f.sev == s).count();
+    println!("\n{} high, {} medium, {} low", c(Sev::High), c(Sev::Medium), c(Sev::Low));
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let json = args.iter().any(|a| a == "--json");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    match rest.first().map(|s| s.as_str()) {
+        Some("scan") => {
+            let path = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("."));
+            if !path.exists() {
+                eprintln!("agentaudit: no such path: {}", path.display());
+                exit(2);
+            }
+            let fs = scan(&path);
+            if json { print_json(&fs) } else { print_table(&fs) }
+            exit(if fs.iter().any(|f| f.sev == Sev::High) { 1 } else { 0 });
+        }
+        Some("--version") => println!("agentaudit 0.1.0"),
+        _ => {
+            eprintln!("usage: agentaudit scan [PATH] [--json]\nread-only; exit 1 if any HIGH finding, 2 on usage error");
+            exit(2);
+        }
+    }
+}

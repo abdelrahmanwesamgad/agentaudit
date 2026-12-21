@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "fs": { "command": "npx", "args": ["-y", "@example/server-filesystem@2.0.1", "./src"] },
+    "remote": {
+      "type": "http",
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${MCP_TOKEN}" }
+    }
+  }
+}
