@@ -52,6 +52,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    // a second folder or a mistyped option must not be dropped: the result would look clean for something never scanned
+    if let Some(x) = rest.iter().skip(1).find(|a| a.starts_with('-')).or(rest.get(2)) {
+        eprintln!("agentaudit: unexpected argument {} (one path per run)", clean(x));
+        exit(2);
+    }
     match rest.first().map(|s| s.as_str()) {
         Some("scan") => {
             let path = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("."));
