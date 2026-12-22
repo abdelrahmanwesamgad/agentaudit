@@ -224,13 +224,6 @@ impl P<'_> {
         let Some(&e) = self.b.get(self.i) else { return self.err("bad escape") };
         self.i += 1;
         let digits = match e {
-            b'n' => return Ok(out.push(b'\n')),
-            b't' => return Ok(out.push(b'\t')),
-            b'r' => return Ok(out.push(b'\r')),
-            b'b' => return Ok(out.push(8)),
-            b'f' => return Ok(out.push(12)),
-            b'e' => return Ok(out.push(27)),
-            b'"' | b'\\' => return Ok(out.push(e)),
             b'x' => 2,
             b'u' => 4,
             b'U' => 8,
@@ -243,7 +236,19 @@ impl P<'_> {
                 }
                 return Ok(());
             }
-            _ => return self.err("bad escape"),
+            _ => {
+                out.push(match e {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'b' => 8,
+                    b'f' => 12,
+                    b'e' => 27,
+                    b'"' | b'\\' => e,
+                    _ => return self.err("bad escape"),
+                });
+                return Ok(());
+            }
         };
         let c = self.b.get(self.i..self.i + digits).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| char::from_u32(u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?));
         let Some(c) = c else { return self.err("bad escape") };
