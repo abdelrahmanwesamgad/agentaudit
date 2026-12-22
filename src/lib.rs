@@ -3,6 +3,7 @@ pub mod checks;
 pub mod json;
 pub mod scan;
 pub mod secrets;
+pub mod toml;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Sev {

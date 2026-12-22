@@ -1,6 +1,6 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
 use crate::checks::{check_hidden_text, check_json, check_text, local_scripts, runs_remote};
-use crate::json;
+use crate::{json, toml};
 use crate::secrets::scan_line;
 use crate::{Finding, Sev};
 use std::fs;
@@ -209,8 +209,9 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 out.push(Finding { sev, file: r.clone(), line: i + 1, rule, msg: format!("{kind} ({len} chars)"), fix: fix.into() });
             }
         }
-        if name.ends_with(".json") || has_tasks(f) {
-            match json::parse(&text) {
+        let is_toml = name == "config.toml";
+        if name.ends_with(".json") || has_tasks(f) || is_toml {
+            match if is_toml { toml::parse(&text) } else { json::parse(&text) } {
                 Ok(n) => {
                     check_json(&r, &n, &mut out);
                     let dir = f.parent().unwrap_or(base);
@@ -223,13 +224,13 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                         }
                     }
                 }
-                Err((line, m)) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "parse", msg: format!("not parsed as JSON ({m}); structural checks skipped"), fix: "fix the syntax, then scan again".into() }),
+                Err((line, m)) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "parse", msg: format!("not parsed as {} ({m}); structural checks skipped", if is_toml { "TOML" } else { "JSON" }), fix: "fix the syntax, then scan again".into() }),
             }
         }
         if [".md", ".mdc", "rules"].iter().any(|e| name.ends_with(e)) {
             check_hidden_text(&r, &text, &mut out);
         }
-        if name == "config.toml" || (name.ends_with(".md") && in_claude_md_dir(f)) {
+        if is_toml || (name.ends_with(".md") && in_claude_md_dir(f)) {
             check_text(&r, &text, &mut out);
         }
         if is_repo && is_env(&name) && !is_env_template(&name) && !ignored(&pats, &r) {

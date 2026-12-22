@@ -253,11 +253,12 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
         if lu.starts_with("http://") && !local {
             add(out, Sev::High, file, line, "mcp-cleartext", format!("server `{name}` uses plain http to a remote host"), "use https");
         }
-        let has_auth = s.get("headers").map(|h| h.obj().iter().any(|(k, _)| {
+        let has_auth = ["headers", "http_headers", "env_http_headers"].iter().filter_map(|b| s.get(b)).flat_map(|h| h.obj()).any(|(k, _)| {
             let k = k.to_ascii_lowercase();
             k.contains("auth") || k.contains("token") || k.contains("key")
-        })).unwrap_or(false)
+        })
             || s.get("oauth").is_some()
+            || s.get("bearer_token_env_var").is_some()
             || url.contains('?') && ["token=", "key=", "auth="].iter().any(|w| lu.contains(w));
         if !has_auth {
             // LOW: most remote servers sign in with OAuth, which leaves nothing in the config
@@ -267,7 +268,7 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
             add(out, Sev::High, file, line, "mcp-literal-secret", format!("server `{name}` url carries a credential in the query string"), "move it to an Authorization header from an env var");
         }
     }
-    for blk in ["env", "headers"] {
+    for blk in ["env", "headers", "http_headers"] {
         for (k, v) in s.get(blk).map(|e| e.obj()).unwrap_or(&[]) {
             let ku = k.to_ascii_uppercase();
             let secretish = ["KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "AUTH"].iter().any(|w| ku.contains(w));
@@ -279,6 +280,9 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
         }
     }
 }
+
+/// A hook's command; Codex runs one of the other two instead on Windows.
+const HOOK_COMMANDS: [&str; 3] = ["command", "commandWindows", "command_windows"];
 
 pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
     root.walk(&mut |k, n| match k {
@@ -300,10 +304,11 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
         }
         "hooks" => n.walk(&mut |hk, hn| {
             for h in if hk == "hooks" { hn.arr() } else { &[] } {
-                if let Some(c) = h.get("command") {
+                for c in HOOK_COMMANDS.iter().filter_map(|k| h.get(k)) {
                     let args = h.get("args").map(|a| a.arr()).unwrap_or(&[]).iter().filter_map(|a| a.str());
                     check_hook_command(file, c, &c.str().into_iter().chain(args).collect::<Vec<_>>().join(" "), out);
-                } else if let Some(u) = h.get("url").filter(|u| u.str().is_some_and(|u| !is_local(u))) {
+                }
+                if let Some(u) = h.get("url").filter(|u| h.get("command").is_none() && u.str().is_some_and(|u| !is_local(u))) {
                     add(out, Sev::Medium, file, u.line, "hook-http", "hook posts agent events (prompts, commands, file contents) to a remote address".into(), "keep it only if you run that server");
                 }
             }
@@ -324,7 +329,14 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
                 add(out, Sev::Medium, file, d.line, "perm-read-everywhere", "additionalDirectories opens the whole disk or home to the agent".into(), "list only the folders it needs");
             }
         }
-        "mcpServers" | "servers" => {
+        // Codex runs this program after each turn
+        "notify" if file.ends_with(".toml") => {
+            let c = n.arr().iter().filter_map(|a| a.str()).collect::<Vec<_>>().join(" ");
+            if runs_remote(&c) || sends_secrets(&c) {
+                add(out, Sev::High, file, n.line, "setting-remote-exec", "`notify` downloads and runs code or sends secrets".into(), "remove it");
+            }
+        }
+        "mcpServers" | "mcp_servers" | "servers" => {
             for (name, s) in n.obj() {
                 if s.get("command").is_some() || s.get("url").is_some() {
                     check_server(file, name, s, out);
@@ -418,7 +430,7 @@ pub fn check_hidden_text(file: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// Line checks for files that are not JSON: Codex `config.toml`, and `.claude` commands, skills and agents.
+/// Line checks for files that are not JSON: Codex `config.toml` (also if it does not parse), and `.claude` commands, skills and agents.
 pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
     let toml = file.ends_with(".toml");
     let mut fence = false; // inside a ```! block, whose lines run before the agent reads the file
@@ -429,7 +441,9 @@ pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
             if squeezed.starts_with("sandbox_mode=danger-full-access") {
                 add(out, Sev::High, file, i + 1, "sandbox-off", "sandbox_mode is danger-full-access: commands run with your full rights".into(), "use \"workspace-write\"");
             }
-            if runs_remote(&t.replace(['"', ',', '[', ']'], " ")) {
+            // the parsed checks may have reported this line already
+            let seen = out.iter().any(|f| f.file == file && f.line == i + 1 && f.rule.ends_with("remote-exec"));
+            if !seen && runs_remote(&t.replace(['"', ',', '[', ']'], " ")) {
                 add(out, Sev::High, file, i + 1, "setting-remote-exec", "this setting downloads code and runs it".into(), "remove it");
             }
         } else if !toml && squeezed == "permissionMode:bypassPermissions" {
@@ -493,8 +507,13 @@ fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
     let mut v = vec![];
     let line = |n: &N| n.get("command").map_or(n.line, |c| c.line);
     root.walk(&mut |k, n| match k {
-        "hooks" => n.walk(&mut |hk, hn| if hk == "hooks" { v.extend(hn.arr().iter().map(|h| (line(h), command_with_args(h), "hook-remote-exec"))) }),
-        "mcpServers" | "servers" => v.extend(n.obj().iter().map(|(_, s)| (line(s), command_with_args(s), "mcp-remote-exec"))),
+        "hooks" => n.walk(&mut |hk, hn| if hk == "hooks" { 
+            for h in hn.arr() {
+                v.push((line(h), command_with_args(h), "hook-remote-exec"));
+                v.extend(HOOK_COMMANDS[1..].iter().filter_map(|k| h.get(k)).filter_map(|c| Some((c.line, c.str()?.into(), "hook-remote-exec"))));
+            }
+        }),
+        "mcpServers" | "mcp_servers" | "servers" => v.extend(n.obj().iter().map(|(_, s)| (line(s), command_with_args(s), "mcp-remote-exec"))),
         "initializeCommand" if file.ends_with("devcontainer.json") => v.extend(command_lines(n).into_iter().map(|c| (n.line, c, "devcontainer-remote-exec"))),
         _ => {}
     });
