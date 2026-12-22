@@ -1,7 +1,7 @@
 [package]
 repository = "https://github.com/abdelrahmanwesamgad/agentaudit"
 name = "agentaudit"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2021"
 description = "Read-only audit of how AI coding agents are configured on your own machine or repo"
 license = "MIT"

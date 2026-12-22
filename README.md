@@ -89,6 +89,7 @@ The job fails on any HIGH finding. It downloads the release binary and checks it
 | MCP configs (`.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`, `.cursor/*`, `.vscode/mcp.json`) | unpinned `npx`/`bunx`/`uvx`/`pnpm dlx`/`pipx run` packages, remote http servers without an auth header, plain `http://` to a remote host, servers that download and run code at start, filesystem roots of `/`, `~`, `$HOME`, `/Users/x` (also as a docker mount), literal secrets in `env`/`headers`/URL query |
 | `.npmrc` | `dangerously-allow-all-scripts=true` (MEDIUM): npm 12 would run every package's install script without asking. Nothing else in the file is checked |
 | `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json` | tasks that start when the folder is opened (HIGH when they download and run code, MEDIUM when their terminal is hidden, else LOW), an `initializeCommand` that downloads and runs code on your own machine |
+| Hooks of Cursor, Windsurf, Gemini (`.cursor/hooks.json` and the like), GitHub Copilot (`.github/hooks/*.json`, `.github/copilot/settings*.json`) and Grok Build (`.grok/hooks/*.json`) | the same checks as Claude Code hooks, for every shell or system the hook names |
 | Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code |
 | Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.cursor/rules`, ...) | text you cannot see but a model reads: invisible Unicode, direction-changing characters |
 | `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
@@ -96,7 +97,7 @@ The job fails on any HIGH finding. It downloads the release binary and checks it
 HIGH means fix it now. A remote MCP server without an auth header is LOW (most sign in with OAuth). An `.env*` file missing from `.gitignore` is HIGH only when a secret is seen in it. Secret-named values in `.env.example`-style templates are MEDIUM; known key formats are HIGH anywhere.
 
 Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
-`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, `.github/hooks/*.json`, `.github/copilot/*.json`, `.grok/hooks/*.json`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
 `.codex/`, `.gemini/`, `.windsurf/`, `.continue/`, `.roo/`, `.cline/`.
 
 ## Threat model

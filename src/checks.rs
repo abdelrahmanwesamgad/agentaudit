@@ -281,8 +281,27 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
     }
 }
 
-/// A hook's command; Codex runs one of the other two instead on Windows.
-const HOOK_COMMANDS: [&str; 3] = ["command", "commandWindows", "command_windows"];
+/// Where a hook keeps its command: the others are per system (Codex, VS Code) or per shell (Copilot, Windsurf).
+const HOOK_COMMANDS: [&str; 9] = ["command", "commandWindows", "command_windows", "bash", "powershell", "exec", "windows", "linux", "osx"];
+
+/// Every command under a `hooks` setting, with its arguments. Claude Code and Codex nest a second `hooks` list, Cursor
+/// and Copilot do not, so this looks at the members of every list.
+fn hook_commands(hooks: &N) -> Vec<(&N, String)> {
+    let mut v = vec![];
+    hooks.walk(&mut |_, n| {
+        for h in n.arr() {
+            let args = h.get("args").map_or(&[][..], |a| a.arr());
+            for c in HOOK_COMMANDS.iter().filter_map(|k| h.get(k)) {
+                // Cursor also takes the command as a list of words
+                let words = c.arr().iter().chain(args).filter_map(|a| a.str()).map(one_word);
+                if c.str().is_some() || !c.arr().is_empty() {
+                    v.push((c, c.str().map(String::from).into_iter().chain(words).collect::<Vec<_>>().join(" ")));
+                }
+            }
+        }
+    });
+    v
+}
 
 pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
     root.walk(&mut |k, n| match k {
@@ -302,17 +321,16 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
         "enableAllProjectMcpServers" if n.is_true() => {
             add(out, Sev::Medium, file, n.line, "mcp-auto-approve", "all project MCP servers auto-approved: a cloned repo can start servers".into(), "approve servers one by one via enabledMcpjsonServers");
         }
-        "hooks" => n.walk(&mut |hk, hn| {
-            for h in if hk == "hooks" { hn.arr() } else { &[] } {
-                for c in HOOK_COMMANDS.iter().filter_map(|k| h.get(k)) {
-                    let args = h.get("args").map(|a| a.arr()).unwrap_or(&[]).iter().filter_map(|a| a.str());
-                    check_hook_command(file, c, &c.str().into_iter().chain(args).collect::<Vec<_>>().join(" "), out);
-                }
-                if let Some(u) = h.get("url").filter(|u| h.get("command").is_none() && u.str().is_some_and(|u| !is_local(u))) {
+        "hooks" => {
+            for (c, cmd) in hook_commands(n) {
+                check_hook_command(file, c, &cmd, out);
+            }
+            n.walk(&mut |_, l| {
+                for u in l.arr().iter().filter(|h| h.get("command").is_none()).filter_map(|h| h.get("url")).filter(|u| u.str().is_some_and(|u| !is_local(u))) {
                     add(out, Sev::Medium, file, u.line, "hook-http", "hook posts agent events (prompts, commands, file contents) to a remote address".into(), "keep it only if you run that server");
                 }
-            }
-        }),
+            });
+        }
         "statusLine" | "subagentStatusLine" | "fileSuggestion" | "apiKeyHelper" | "awsAuthRefresh" | "awsCredentialExport" | "gcpAuthRefresh" | "otelHeadersHelper" => {
             if let Some(c) = n.get("command").unwrap_or(n).str().filter(|c| runs_remote(c) || sends_secrets(c)) {
                 add(out, Sev::High, file, n.line, "setting-remote-exec", format!("`{k}` runs `{} ...`, which downloads and runs code or sends secrets", show(c.split_whitespace().next().unwrap_or(""))), "remove it");
@@ -381,9 +399,13 @@ fn per_system(t: &N) -> impl Iterator<Item = &N> {
     std::iter::once(t).chain(["osx", "linux", "windows"].iter().filter_map(|k| t.get(k)))
 }
 
+/// An argument with spaces stays one word.
+fn one_word(a: &str) -> String {
+    if a.contains(' ') && !a.contains('"') { format!("\"{a}\"") } else { a.into() }
+}
+
 fn command_with_args(n: &N) -> String {
-    // an argument with spaces stays one word
-    let args = n.get("args").map_or(&[][..], |a| a.arr()).iter().filter_map(|a| a.str()).map(|a| if a.contains(' ') && !a.contains('"') { format!("\"{a}\"") } else { a.into() });
+    let args = n.get("args").map_or(&[][..], |a| a.arr()).iter().filter_map(|a| a.str()).map(one_word);
     n.get("command").and_then(|c| c.str()).map(String::from).into_iter().chain(args).collect::<Vec<_>>().join(" ")
 }
 
@@ -507,12 +529,7 @@ fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
     let mut v = vec![];
     let line = |n: &N| n.get("command").map_or(n.line, |c| c.line);
     root.walk(&mut |k, n| match k {
-        "hooks" => n.walk(&mut |hk, hn| if hk == "hooks" { 
-            for h in hn.arr() {
-                v.push((line(h), command_with_args(h), "hook-remote-exec"));
-                v.extend(HOOK_COMMANDS[1..].iter().filter_map(|k| h.get(k)).filter_map(|c| Some((c.line, c.str()?.into(), "hook-remote-exec"))));
-            }
-        }),
+        "hooks" => v.extend(hook_commands(n).into_iter().map(|(c, cmd)| (c.line, cmd, "hook-remote-exec"))),
         "mcpServers" | "mcp_servers" | "servers" => v.extend(n.obj().iter().map(|(_, s)| (line(s), command_with_args(s), "mcp-remote-exec"))),
         "initializeCommand" if file.ends_with("devcontainer.json") => v.extend(command_lines(n).into_iter().map(|c| (n.line, c, "devcontainer-remote-exec"))),
         _ => {}

@@ -33,6 +33,11 @@ fn has_tasks(p: &Path) -> bool {
     p.ends_with(".vscode/tasks.json") || p.extension().is_some_and(|e| e == "code-workspace")
 }
 
+/// Copilot and Grok Build run the hooks in every JSON file of these folders.
+fn hook_file(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "json") && p.parent().is_some_and(|d| [".github/hooks", ".github/copilot", ".grok/hooks"].iter().any(|h| d.ends_with(h)))
+}
+
 /// The line of an `.npmrc` that lets every install script run. As in npm, the last line wins and a bare key means true.
 fn npm_scripts_unblocked(text: &str) -> Option<usize> {
     let last = text.lines().enumerate().filter_map(|(i, l)| {
@@ -74,7 +79,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(ft) = fs::symlink_metadata(&p).map(|m| m.file_type()) else { continue };
         if ft.is_symlink() {
             // CLAUDE.md -> AGENTS.md style links are common and harmless; linked config is not
-            if AGENT_DIRS.contains(&name.as_str()) || name == ".vscode" || ((NAMES.contains(&name.as_str()) || has_tasks(&p)) && unchecked_config(&p)) {
+            if AGENT_DIRS.contains(&name.as_str()) || name == ".vscode" || ((NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p)) && unchecked_config(&p)) {
                 out.push(p);
             }
             continue;
@@ -102,7 +107,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
+        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -215,7 +220,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 Ok(n) => {
                     check_json(&r, &n, &mut out);
                     let dir = f.parent().unwrap_or(base);
-                    let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else { dir };
+                    let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else if hook_file(f) { dir.ancestors().nth(2).unwrap_or(base) } else { dir };
                     for (line, w, rule) in local_scripts(&r, &n) {
                         let p = project.join(&w);
                         let bad = small_file(&p) && fs::read(&p).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)));
