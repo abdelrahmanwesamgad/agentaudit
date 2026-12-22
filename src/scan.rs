@@ -68,6 +68,38 @@ fn only_prints(line: &str) -> bool {
     (l.starts_with("echo \"") || l.starts_with("echo '") || l.starts_with("print(")) && l.ends_with(['"', '\'', ')']) && !l.contains("$(") && !l.contains('`')
 }
 
+/// Scripts in the same project that this script names or imports: `python3 ./helper.py`, `$DIR/x.sh`, `require('./lib')`, `import helper`.
+fn called_scripts(script: &Path, text: &str, project: &Path) -> Vec<(PathBuf, String)> {
+    let (Some(dir), Ok(root)) = (script.parent(), project.canonicalize()) else { return vec![] };
+    let python = script.extension().is_some_and(|e| e == "py");
+    let mut out = vec![];
+    for l in text.lines().map(str::trim_start).filter(|l| !l.starts_with('#') && !l.starts_with("//")) {
+        let mut names = vec![];
+        if python && (l.starts_with("import ") || l.starts_with("from ")) {
+            names.extend(l.split_whitespace().nth(1).map(|m| format!("{}.py", m.trim_matches(['.', ',']).replace('.', "/"))));
+        }
+        let mut var = false;
+        for w in l.split_inclusive(|c: char| !(c.is_alphanumeric() || "_-./".contains(c))) {
+            let word = w.trim_end_matches(|c: char| !(c.is_alphanumeric() || "_-./".contains(c)));
+            // `$DIR/x.sh`, `${DIR}/x.sh`
+            let word = if var { word.split_once('/').map_or("", |x| x.1) } else { word.trim_start_matches("./").trim_start_matches('/') };
+            var = w.ends_with('$');
+            if is_script(Path::new(word)) {
+                names.push(word.to_string());
+            } else if w.starts_with("./") || w.starts_with("../") {
+                names.extend(["js", "ts", "mjs", "cjs"].map(|e| format!("{word}.{e}")));
+            }
+        }
+        for name in names {
+            let found = [dir, project].iter().map(|d| d.join(&name)).find(|p| p.is_file());
+            if let Some(p) = found.and_then(|p| p.canonicalize().ok()).filter(|p| p.starts_with(&root)) {
+                out.push((p, name));
+            }
+        }
+    }
+    out
+}
+
 fn is_shell(name: &str, script: &str) -> bool {
     name.ends_with("sh") || script.lines().next().is_some_and(|l| l.starts_with("#!") && l.ends_with("sh"))
 }
@@ -296,16 +328,29 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                     check_json(&r, &n, &mut out);
                     let dir = f.parent().unwrap_or(base);
                     let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else if hook_file(f) { dir.ancestors().nth(2).unwrap_or(base) } else { dir };
-                    for (line, w, rule) in local_scripts(&r, &n) {
-                        let p = project.join(&w);
+                    let mut todo: Vec<_> = local_scripts(&r, &n).into_iter().map(|(line, w, rule)| (line, project.join(&w), w, rule, 0)).collect();
+                    let mut seen: std::collections::HashSet<_> = todo.iter().map(|t| (t.0, t.1.clone())).collect();
+                    let mut next = 0;
+                    while next < todo.len() {
+                        let (line, p, w, rule, depth) = todo[next].clone();
+                        next += 1;
                         if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) && !small_file(&p) {
                             out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which is a symlink or over 2 MB, so it was not checked"), fix: "read that script by hand before you open this folder with an agent or editor".into() });
                         }
                         let Some(bytes) = small_file(&p).then(|| fs::read(&p).ok()).flatten() else { continue };
                         let script = String::from_utf8_lossy(&bytes);
-                        if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)) {
-                            out.push(Finding { sev: Sev::High, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
-                        } else if let Some((sev, h)) = script_hit(&script, is_shell(&w, &script)) {
+                        // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
+                        if depth < 3 && script.len() <= BUNDLE_BYTES {
+                            for (q, name) in called_scripts(&p, &script, project) {
+                                if todo.len() < 200 && seen.insert((line, q.clone())) {
+                                    todo.push((line, q, format!("{w}, which uses {name}"), rule, depth + 1));
+                                }
+                            }
+                        }
+                        if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && !(depth > 0 && only_prints(l)) && runs_remote(l)) {
+                            // the first script may only name the second one, not run it
+                            out.push(Finding { sev: if depth > 0 { Sev::Medium } else { Sev::High }, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
+                        } else if let Some((sev, h)) = script_hit(&script, is_shell(&p.to_string_lossy(), &script)) {
                             let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
                             out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
                         }

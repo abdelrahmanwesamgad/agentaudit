@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: abdelrahmanwesamgad/agentaudit@3eac17c862c3b6189204d860dd4b94ca79867d27 # v0.1.19
+      - uses: abdelrahmanwesamgad/agentaudit@61fb41690b131b851d2b9c88718bee42ce73d098 # v0.1.22
 ```
 
 The job fails on any HIGH finding. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
@@ -90,7 +90,7 @@ The job fails on any HIGH finding. It downloads the release binary and checks it
 | `.npmrc` | `dangerously-allow-all-scripts=true` (MEDIUM): npm 12 would run every package's install script without asking. Nothing else in the file is checked |
 | `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json` | tasks that start when the folder is opened (HIGH when they download and run code, MEDIUM when their terminal is hidden, else LOW), an `initializeCommand` that downloads and runs code on your own machine |
 | Hooks of Cursor, Windsurf, Gemini (`.cursor/hooks.json` and the like), GitHub Copilot (`.github/hooks/*.json`, `.github/copilot/settings*.json`) and Grok Build (`.grok/hooks/*.json`) | the same checks as Claude Code hooks, for every shell or system the hook names |
-| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code, sends your keys, logins or environment variables away (also inside a DNS lookup), or runs hidden (base64, hex) code. MEDIUM when a script only names a login file, as a guard does, when it sends the machine name, as a notifier does, or when it is a bundle over 100 KB, where unrelated library code can look the same |
+| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code, sends your keys, logins or environment variables away (also inside a DNS lookup), or runs hidden (base64, hex) code. MEDIUM when a script only names a login file, as a guard does, when it sends the machine name, as a notifier does, or when it is a bundle over 100 KB, where unrelated library code can look the same. Scripts that such a script calls or imports from the same project are read too, 3 levels deep |
 | Skills: scripts in `.claude/skills` and other agents' `skills` folders, and next to any `SKILL.md` | a script that sends your keys, logins or environment variables away or runs hidden code (HIGH); one that downloads code and runs it, as installers do (MEDIUM); known key formats. Run it on a skill before you install it |
 | Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.cursor/rules`, ...) | text you cannot see but a model reads: invisible Unicode, direction-changing characters |
 | `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
