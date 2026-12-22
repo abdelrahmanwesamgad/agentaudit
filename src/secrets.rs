@@ -31,6 +31,10 @@ const ALNUM_FROM: &str = "ghu_";
 
 /// The kind of a known key format, if `t` is one.
 fn known_key(t: &str) -> Option<&'static str> {
+    // `sk-ant-your-key-here` in instructions
+    if ["your-", "your_"].iter().any(|w| t.to_ascii_lowercase().contains(w)) {
+        return None;
+    }
     let strict = PREFIXES.iter().position(|(p, ..)| *p == ALNUM_FROM).unwrap_or(PREFIXES.len());
     PREFIXES.iter().enumerate().find_map(|(i, (p, n, kind))| {
         let rest = t.strip_prefix(p)?;

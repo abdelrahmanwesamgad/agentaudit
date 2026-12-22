@@ -57,6 +57,17 @@ pub fn script_hit(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hi
     Some(hits(&opened).into_iter().find(|h| h.rule == "install-credential-egress").map_or((Sev::Medium, named), |h| (Sev::High, h)))
 }
 
+fn is_test(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.starts_with("test_") || [".test.", ".spec.", "_test."].iter().any(|t| name.contains(t))
+}
+
+/// `echo "Install it with: curl … | sh"` prints the command.
+fn only_prints(line: &str) -> bool {
+    let l = line.trim();
+    (l.starts_with("echo \"") || l.starts_with("echo '") || l.starts_with("print(")) && l.ends_with(['"', '\'', ')']) && !l.contains("$(") && !l.contains('`')
+}
+
 fn is_shell(name: &str, script: &str) -> bool {
     name.ends_with("sh") || script.lines().next().is_some_and(|l| l.starts_with("#!") && l.ends_with("sh"))
 }
@@ -67,7 +78,7 @@ fn check_skill_script(file: &str, text: &str, out: &mut Vec<Finding>) {
     let (sev, line, what) = if let Some((sev, h)) = script_hit(text, is_shell(file, text)) {
         let sure = h.rule != "install-runs-download" && text.len() <= BUNDLE_BYTES;
         (if sure { sev } else { Sev::Medium }, h.line, h.msg.trim_start_matches("install script ").to_string())
-    } else if let Some(i) = text.lines().position(|l| !l.trim_start().starts_with(['#', '/', '*']) && runs_remote(l)) {
+    } else if let Some(i) = text.lines().position(|l| !l.trim_start().starts_with(['#', '/', '*']) && !only_prints(l) && runs_remote(l)) {
         (Sev::Medium, i + 1, "downloads code and runs it".into())
     } else {
         return;
@@ -264,8 +275,8 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 }
                 let (sev, rule, fix) = if env_ignored {
                     (Sev::Low, "secret-in-ignored-env", "ok if never committed; note any agent run here can read it")
-                } else if strong && is_env_template(&name) && kind == "secret-named assignment" {
-                    // only the variable's name says secret, and a template is where placeholders live
+                } else if strong && (is_env_template(&name) && kind == "secret-named assignment" || is_script(f) && is_test(&r)) {
+                    // only the variable's name says secret, and a template is where placeholders live; tests hold made-up keys
                     (Sev::Medium, "secret-possible", "make sure this is a placeholder; if it is real, rotate it")
                 } else if strong {
                     (Sev::High, "secret", "rotate the key, move it to your OS keychain or env, reference it by name")
