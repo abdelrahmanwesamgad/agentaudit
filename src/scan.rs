@@ -244,6 +244,9 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                     let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else if hook_file(f) { dir.ancestors().nth(2).unwrap_or(base) } else { dir };
                     for (line, w, rule) in local_scripts(&r, &n) {
                         let p = project.join(&w);
+                        if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) && !small_file(&p) {
+                            out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which is a symlink or over 2 MB, so it was not checked"), fix: "read that script by hand before you open this folder with an agent or editor".into() });
+                        }
                         let Some(bytes) = small_file(&p).then(|| fs::read(&p).ok()).flatten() else { continue };
                         let script = String::from_utf8_lossy(&bytes);
                         if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)) {
