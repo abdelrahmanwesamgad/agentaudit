@@ -62,10 +62,42 @@ fn is_test(rel: &str) -> bool {
     name.starts_with("test_") || [".test.", ".spec.", "_test."].iter().any(|t| name.contains(t))
 }
 
-/// `echo "Install it with: curl … | sh"` prints the command.
+/// `echo "Install it with: curl … | sh" >&2` prints the command.
 fn only_prints(line: &str) -> bool {
-    let l = line.trim();
-    (l.starts_with("echo \"") || l.starts_with("echo '") || l.starts_with("print(")) && l.ends_with(['"', '\'', ')']) && !l.contains("$(") && !l.contains('`')
+    let l = line.trim().replace("\\\"", "");
+    let l = l.trim_end_matches(">&2").trim_end_matches('1').trim_end();
+    let one_text = |q: char| l.starts_with(&format!("echo {q}")) && l.ends_with(q) && l.matches(q).count() == 2;
+    (one_text('"') || one_text('\'') || l.starts_with("print(") && l.ends_with(')') && !l.contains(';')) && !l.contains("$(") && !l.contains('`')
+}
+
+/// The line without what it only searches for: a guard has `grep -E '(curl|wget).*\|\s*sh'` or `[[ $cmd =~ curl.*sh ]]`.
+fn without_patterns(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(i) = rest.find("grep ") {
+        let (head, tail) = rest.split_at(i + 5);
+        out.push_str(head);
+        // the options, then the quoted pattern
+        let q = tail.find(['\'', '"', '|', ';', '&', '$', '`', '(']).filter(|q| tail[*q..].starts_with(['\'', '"']));
+        let pattern = q.and_then(|q| tail[q + 1..].find(&tail[q..=q]).map(|e| (q, q + 1 + e)));
+        rest = match pattern {
+            Some((q, e)) if tail[q..].starts_with('\'') || !tail[q..e].contains(['$', '`']) => &tail[e + 1..],
+            _ => tail,
+        };
+    }
+    out.push_str(rest);
+    if let (Some(a), Some(b)) = (out.find("=~"), out.find("]]")) {
+        if a < b && !out[a..b].contains(['$', '`']) {
+            out.replace_range(a..b, "");
+        }
+    }
+    out
+}
+
+/// This line of a script downloads code and runs it.
+fn line_runs_remote(line: &str) -> bool {
+    // not a comment; `/usr/bin/curl` and the case branch `*)` are code
+    !["#", "//", "/*", "* "].iter().any(|c| line.trim_start().starts_with(c)) && !only_prints(line) && runs_remote(&without_patterns(line))
 }
 
 /// Scripts in the same project that this script names or imports: `python3 ./helper.py`, `$DIR/x.sh`, `require('./lib')`, `import helper`.
@@ -110,7 +142,7 @@ fn check_skill_script(file: &str, text: &str, out: &mut Vec<Finding>) {
     let (sev, line, what) = if let Some((sev, h)) = script_hit(text, is_shell(file, text)) {
         let sure = h.rule != "install-runs-download" && text.len() <= BUNDLE_BYTES;
         (if sure { sev } else { Sev::Medium }, h.line, h.msg.trim_start_matches("install script ").to_string())
-    } else if let Some(i) = text.lines().position(|l| !l.trim_start().starts_with(['#', '/', '*']) && !only_prints(l) && runs_remote(l)) {
+    } else if let Some(i) = text.lines().position(line_runs_remote) {
         (Sev::Medium, i + 1, "downloads code and runs it".into())
     } else {
         return;
@@ -347,7 +379,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                                 }
                             }
                         }
-                        if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && !(depth > 0 && only_prints(l)) && runs_remote(l)) {
+                        if script.lines().any(line_runs_remote) {
                             // the first script may only name the second one, not run it
                             out.push(Finding { sev: if depth > 0 { Sev::Medium } else { Sev::High }, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
                         } else if let Some((sev, h)) = script_hit(&script, is_shell(&p.to_string_lossy(), &script)) {
