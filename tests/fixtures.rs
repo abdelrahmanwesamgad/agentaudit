@@ -240,3 +240,20 @@ fn dangerous_setups_are_named_and_lookalikes_are_not() {
         }
     }
 }
+
+#[test]
+fn npmrc_that_lets_every_install_script_run() {
+    let on = "dangerously-allow-all-scripts";
+    for (text, line) in [
+        (format!("//r.example/:_authToken=npm_{}\n{on}=true\n", "a1B2".repeat(9)), Some(2)),
+        (format!("{on} = \"true\"\r\n"), Some(1)),
+        (format!("{on}\n"), Some(1)),
+        (format!("{on}=true\n{on}=false\n"), None),
+        (format!("# {on}=true\nignore-scripts=true\n"), None),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(".npmrc"), &text).unwrap();
+        let f = scan(d.path());
+        assert_eq!(f.iter().map(|x| (x.rule, x.line)).collect::<Vec<_>>(), line.map(|l| ("npm-scripts-unblocked", l)).into_iter().collect::<Vec<_>>(), "{text}");
+    }
+}

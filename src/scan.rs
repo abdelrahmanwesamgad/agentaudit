@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "venv", ".venv"];
-const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json"];
+const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 fn is_env(n: &str) -> bool {
@@ -31,6 +31,15 @@ fn unchecked_config(p: &Path) -> bool {
 /// Files VS Code reads auto-run tasks from.
 fn has_tasks(p: &Path) -> bool {
     p.ends_with(".vscode/tasks.json") || p.extension().is_some_and(|e| e == "code-workspace")
+}
+
+/// The line of an `.npmrc` that lets every install script run. As in npm, the last line wins and a bare key means true.
+fn npm_scripts_unblocked(text: &str) -> Option<usize> {
+    let last = text.lines().enumerate().filter_map(|(i, l)| {
+        let (k, v) = l.split_once('=').unwrap_or((l, "true"));
+        (k.trim() == "dangerously-allow-all-scripts").then(|| (i + 1, v.trim().trim_matches(['"', '\'']) == "true"))
+    });
+    last.last().filter(|(_, on)| *on).map(|(line, _)| line)
 }
 
 const MD_DIRS: &[&str] = &["commands", "skills", "agents"];
@@ -171,6 +180,13 @@ pub fn scan(root: &Path) -> Vec<Finding> {
             continue;
         };
         let text = String::from_utf8_lossy(&bytes).into_owned();
+        if name == ".npmrc" {
+            // only this one setting: `npm login` keeps its token in ~/.npmrc, which is where it belongs
+            if let Some(line) = npm_scripts_unblocked(&text) {
+                out.push(Finding { sev: Sev::Medium, file: r, line, rule: "npm-scripts-unblocked", msg: "`npm install` here runs every package's install script without asking (npm 12 blocks them by default)".into(), fix: "delete the line, or install with --ignore-scripts and approve packages one by one: `npm install-scripts approve <pkg>`".into() });
+            }
+            continue;
+        }
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         // image names and task arguments look like random strings, as examples in docs do
         let docs = in_claude_md_dir(f) || has_tasks(f) || name.ends_with("devcontainer.json");
