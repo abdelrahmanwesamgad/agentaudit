@@ -69,8 +69,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "postscan"
-version = "0.1.16"
-source = "git+https://github.com/abdelrahmanwesamgad/postscan?rev=e49b62cfe2ed1b89981b71a00c13958a7bddd346#e49b62cfe2ed1b89981b71a00c13958a7bddd346"
+version = "0.1.17"
+source = "git+https://github.com/abdelrahmanwesamgad/postscan?rev=aff94fc6ab619f19c2ab08f882a5f77e7a1429ec#aff94fc6ab619f19c2ab08f882a5f77e7a1429ec"
 
 [[package]]
 name = "r-efi"

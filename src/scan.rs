@@ -11,6 +11,8 @@ const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cach
 const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
 /// What postscan looks for in install scripts that is just as bad in a script a hook, MCP server or task starts.
 const SCRIPT_RULES: &[&str] = &["install-credential-egress", "install-env-egress", "install-hidden-code", "install-runs-download", "install-dns-egress", "install-identity-egress"];
+/// Above this size a script is a bundle: unrelated libraries share the file, so two things found in it need not belong together.
+const BUNDLE_BYTES: usize = 100_000;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 fn is_env(n: &str) -> bool {
@@ -253,7 +255,8 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                         if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)) {
                             out.push(Finding { sev: Sev::High, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
                         } else if let Some((sev, h)) = script_hit(&script, w.ends_with(".sh") || script.starts_with("#!") && script.lines().next().is_some_and(|l| l.ends_with("sh"))) {
-                            out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {})", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
+                            let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
+                            out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
                         }
                     }
                 }
