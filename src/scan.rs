@@ -133,7 +133,8 @@ fn ignored(pats: &[String], rel: &str) -> bool {
 }
 
 fn rel(root: &Path, p: &Path) -> String {
-    p.strip_prefix(root).unwrap_or(p).to_string_lossy().to_string()
+    let r = p.strip_prefix(root).unwrap_or(p).to_string_lossy();
+    if cfg!(windows) { r.replace('\\', "/") } else { r.into_owned() }
 }
 
 /// The agent config, env and history files a scan of `root` looks at.

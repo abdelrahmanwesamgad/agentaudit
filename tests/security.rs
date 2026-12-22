@@ -28,6 +28,7 @@ fn hostile_gitignore_pattern_does_not_blow_up() {
     assert!(scan_within(d.path(), 10).is_some(), "scan did not finish: exponential glob matching");
 }
 
+#[cfg(unix)]
 #[test]
 fn gitignore_that_is_a_symlink_or_fifo_is_not_read() {
     let d = tempdir().unwrap();
@@ -65,6 +66,7 @@ fn invalid_utf8_does_not_hide_a_secret() {
     assert!(f.iter().any(|x| x.rule.starts_with("secret")), "{:?}", rules(&f));
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinks_inside_agent_dirs_are_not_followed() {
     let d = tempdir().unwrap();

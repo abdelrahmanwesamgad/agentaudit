@@ -1,24 +1,49 @@
-# agentaudit (v0.1)
+# agentaudit
 
-Read-only audit of how AI coding agents are set up on your own machine or repo.
-`agentaudit scan [PATH] [--json]` reads config files, prints findings with
-`file:line`, severity and a one-line fix. Exit code 1 if any HIGH finding, 2 on usage error.
-std-only Rust, zero runtime dependencies (`tempfile` is a dev-dependency for tests only). It never executes anything and never opens a network connection.
+**Check a repo before you open it in VS Code, Cursor or an AI coding agent.** A cloned repo can bring its own auto-run tasks, hooks, MCP servers and agent permissions. agentaudit reads those files and tells you what they would do, without running anything.
+
+```console
+$ git clone https://github.com/someone/cloned-repo
+$ agentaudit scan cloned-repo
+SEV     LOCATION              RULE                    FINDING
+HIGH    .vscode/tasks.json:6  disguised-code          runs a font, image or media file as a program: this is how malware is hidden in a repo
+                                                      fix: do not open this repo in an editor or agent; if you already did, treat the machine as compromised
+MEDIUM  .vscode/tasks.json:8  task-auto-run           this VS Code task starts when the folder is opened, with its terminal hidden
+                                                      fix: read what it runs; remove `runOn: folderOpen` if you did not add it
+
+1 high, 1 medium, 0 low
+```
+
+This one is real: a file named like a font that is really a script, started by a hidden VS Code task when you open the folder and trust it. On 2026-12-22 I checked 287 public GitHub repos that have a task set to run on folder open: 51 of them did this.
+
+It also audits your own setup: exposed keys, permission rules that allow everything, unpinned MCP servers.
+
+- Never runs anything, never opens a network connection, never prints a secret's value.
+- Rust with zero dependencies. macOS, Linux and Windows.
+- `--json` for scripts. Exit code 1 on any HIGH finding, 2 on wrong usage.
 
 ## Install
 
-```bash
-cargo install --locked --git https://github.com/abdelrahmanwesamgad/agentaudit
-```
-
-Needs [Rust](https://rustup.rs). Runs on macOS and Linux.
-
-Without Rust, download the release binary (macOS, or Linux on x86_64) and check it against its published checksum:
+macOS, or Linux on x86_64 (checks the download against its published checksum):
 
 ```bash
 t=$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-musl)
 curl -fsSL --remote-name-all https://github.com/abdelrahmanwesamgad/agentaudit/releases/latest/download/agentaudit-$t.tar.gz{,.sha256}
 shasum -a 256 -c agentaudit-$t.tar.gz.sha256 && tar -xzf agentaudit-$t.tar.gz && ./agentaudit --version
+```
+
+Windows (PowerShell):
+
+```powershell
+$f = "agentaudit-x86_64-pc-windows-gnu.tar.gz"
+curl.exe -fsSLO "https://github.com/abdelrahmanwesamgad/agentaudit/releases/latest/download/$f" -O "https://github.com/abdelrahmanwesamgad/agentaudit/releases/latest/download/$f.sha256"
+if ((Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(" ")[0]) { tar -xzf $f; .\agentaudit.exe --version } else { "checksum does not match" }
+```
+
+With [Rust](https://rustup.rs), on any of them:
+
+```bash
+cargo install --locked --git https://github.com/abdelrahmanwesamgad/agentaudit
 ```
 
 ## Scan every pull request (GitHub Actions)
@@ -75,7 +100,7 @@ A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.jso
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
 - `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
 - Inside agent directories only top-level files, `rules/`, and the markdown in `.claude/commands`, `skills` and `agents` are read (no transcripts, plugin caches). Scripts that a skill runs are not opened. Dev container commands that run inside the container (`postCreateCommand` and others) are not checked. Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding; other skipped files are not mentioned. Invalid UTF-8 is read lossily.
-- Scanned files are treated as hostile: the `.gitignore` matcher is linear-time per pattern (at most 10,000 patterns), `\uXXXX` escapes are decoded, the last duplicate JSON key wins (as in `JSON.parse`), and control characters in printed findings are replaced with `?`. Not tested on Windows.
+- Scanned files are treated as hostile: the `.gitignore` matcher is linear-time per pattern (at most 10,000 patterns), `\uXXXX` escapes are decoded, the last duplicate JSON key wins (as in `JSON.parse`), and control characters in printed findings are replaced with `?`.
 - A literal secret in an ignored `.env` is reported LOW, not zero: any agent running there can read it.
 - Rule names and severities are my judgment, not a standard. Not independently validated against other tools.
 

@@ -55,6 +55,62 @@ pub fn runs_remote(cmd: &str) -> bool {
             saved.extend(t.windows(2).filter(|w| matches!(w[0], "--output" | ">") || w[0].starts_with('-') && !w[0].starts_with("--") && w[0].to_ascii_lowercase().ends_with('o')).map(|w| w[1]));
         }
     }
+    runs_remote_windows(cmd)
+}
+
+/// A program's name without its folder or `.exe`, lowercase input expected.
+fn program(w: &str) -> &str {
+    let w = clean(w).rsplit(['/', '\\']).next().unwrap_or("");
+    w.strip_suffix(".exe").unwrap_or(w)
+}
+
+/// `powershell -enc ...` carries its script as base64 of UTF-16.
+fn powershell_encoded(cmd: &str) -> Option<String> {
+    let t: Vec<&str> = cmd.split_whitespace().map(clean).collect();
+    let i = t.iter().position(|w| matches!(program(&w.to_ascii_lowercase()), "powershell" | "pwsh"))?;
+    let b64 = t[i..].windows(2).find(|w| w[0].strip_prefix(['-', '/']).is_some_and(|o| {
+        let o = o.to_ascii_lowercase();
+        o == "ec" || !o.is_empty() && "encodedcommand".starts_with(&o)
+    }))?[1];
+    let (mut bytes, mut acc, mut bits) = (vec![], 0u32, 0);
+    for c in b64.trim_end_matches('=').bytes() {
+        let v = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|&x| x == c)?;
+        acc = (acc << 6 | v as u32) & 0xffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    Some(String::from_utf16_lossy(&bytes.chunks(2).filter_map(|b| Some(u16::from_le_bytes([b[0], *b.get(1)?]))).collect::<Vec<_>>()))
+}
+
+/// The same for cmd and PowerShell: `iwr URL | iex`, `mshta URL`, `certutil -urlcache -f URL a.exe && a.exe`.
+fn runs_remote_windows(cmd: &str) -> bool {
+    if powershell_encoded(cmd).is_some_and(|c| runs_remote(&c)) {
+        return true;
+    }
+    let l = cmd.to_ascii_lowercase().replace("||", ";");
+    let has = |s: &str, names: &[&str]| s.split(|c: char| c.is_whitespace() || "();|&`$<>\"'{}=,[]".contains(c)).any(|w| names.contains(&program(w)));
+    let fetches = |s: &str| has(s, &["iwr", "irm", "curl", "wget", "invoke-webrequest", "invoke-restmethod", "start-bitstransfer", "bitsadmin", "certutil"]) || s.contains(".downloadstring(") || s.contains(".downloadfile(");
+    if fetches(&l) && (has(&l, &["iex", "invoke-expression"]) || l.split('|').skip(1).any(|p| p.split_whitespace().next().is_some_and(|w| matches!(program(w), "cmd" | "powershell" | "pwsh")))) {
+        return true;
+    }
+    let mut saved: Vec<&str> = vec![];
+    for seg in l.split(['\n', ';', '|', '&']) {
+        let t: Vec<&str> = seg.split(|c: char| c.is_whitespace() || "()'\",".contains(c)).filter(|w| !w.is_empty()).collect();
+        if has(seg, &["mshta", "regsvr32", "msiexec"]) && (seg.contains("http://") || seg.contains("https://")) {
+            return true;
+        }
+        if fetches(seg) {
+            saved.extend(t.iter().filter(|w| !w.contains("://") && [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".hta"].iter().any(|e| w.ends_with(e)) && !fetches(w)).map(|w| program(w)));
+        } else {
+            let start = t.iter().position(|w| !matches!(program(w), "start" | "start-process" | "call" | "powershell" | "pwsh" | "cmd" | "cscript" | "wscript" | "msiexec") && !w.starts_with(['-', '/'])).map(|i| t[i]);
+            if start.is_some_and(|w| saved.contains(&program(w))) {
+                return true;
+            }
+        }
+    }
     false
 }
 
@@ -146,6 +202,8 @@ fn pin_state(cmd: &str, args: &[&str]) -> Option<(String, bool)> {
 }
 
 fn broad_root(a: &str) -> bool {
+    let win = a.replace('\\', "/");
+    let a = win.split_once(":/").filter(|(d, _)| d.len() == 1).map_or(a, |(d, _)| &win[d.len() + 1..]); // C:\Users\x
     let t = a.trim_end_matches('/');
     if matches!(a, "/" | "~" | "~/" | "$HOME" | "${HOME}" | "%USERPROFILE%") || t.is_empty() {
         return true;
@@ -420,7 +478,7 @@ fn runs_disguised(cmd: &str) -> bool {
     const RUN: &[&str] = &["node", "nodejs", "bun", "deno", "python", "python3", "perl", "ruby", "php", "sh", "bash", "zsh", "dash"];
     let words = shell_words(cmd);
     words.split(|w| w == ";").any(|w| {
-        let mut w = w.iter().skip_while(|w| !RUN.contains(&w.rsplit('/').next().unwrap_or("")));
+        let mut w = w.iter().skip_while(|w| !RUN.contains(&program(&w.to_ascii_lowercase())));
         w.next();
         w.find(|x| !x.starts_with('-') && *x != "run").is_some_and(|x| not_code(x))
     }) || words.iter().any(|w| w.len() < cmd.len() && w.contains(' ') && runs_disguised(w)) // `sh -c "node x.ttf"`
