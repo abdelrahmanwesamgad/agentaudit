@@ -32,6 +32,12 @@ curl -fsSL --remote-name-all https://github.com/abdelrahmanwesamgad/agentaudit/r
 shasum -a 256 -c agentaudit-$t.tar.gz.sha256 && tar -xzf agentaudit-$t.tar.gz && ./agentaudit --version
 ```
 
+Then put it on your PATH, so `agentaudit scan path/to/repo` works from any folder:
+
+```bash
+sudo mkdir -p /usr/local/bin && sudo mv agentaudit /usr/local/bin/
+```
+
 Windows (PowerShell):
 
 ```powershell
@@ -39,6 +45,8 @@ $f = "agentaudit-x86_64-pc-windows-gnu.tar.gz"
 curl.exe -fsSLO "https://github.com/abdelrahmanwesamgad/agentaudit/releases/latest/download/$f" -O "https://github.com/abdelrahmanwesamgad/agentaudit/releases/latest/download/$f.sha256"
 if ((Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(" ")[0]) { tar -xzf $f; .\agentaudit.exe --version } else { "checksum does not match" }
 ```
+
+Run it from that folder as `.\agentaudit.exe`, or move it to a folder on your PATH.
 
 With [Rust](https://rustup.rs), on any of them:
 
