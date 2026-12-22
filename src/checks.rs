@@ -304,8 +304,9 @@ fn per_system(t: &N) -> impl Iterator<Item = &N> {
 }
 
 fn command_with_args(n: &N) -> String {
-    let args = n.get("args").map_or(&[][..], |a| a.arr()).iter().filter_map(|a| a.str());
-    n.get("command").and_then(|c| c.str()).into_iter().chain(args).collect::<Vec<_>>().join(" ")
+    // an argument with spaces stays one word
+    let args = n.get("args").map_or(&[][..], |a| a.arr()).iter().filter_map(|a| a.str()).map(|a| if a.contains(' ') && !a.contains('"') { format!("\"{a}\"") } else { a.into() });
+    n.get("command").and_then(|c| c.str()).map(String::from).into_iter().chain(args).collect::<Vec<_>>().join(" ")
 }
 
 /// A dev container command: a string, a list of words, or an object of those.
@@ -375,14 +376,50 @@ pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// `node ./fonts/fa-solid.woff2`: a font, image or media file run as a program. No honest project does this.
-fn runs_disguised(cmd: &str) -> bool {
-    const NOT_CODE: &[&str] = &["ttf", "otf", "woff", "woff2", "eot", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "svg", "mp3", "mp4", "wav", "pdf"];
-    cmd.split(['\n', ';', '|', '&', '(', ')']).any(|seg| {
-        let mut w = seg.split_whitespace().map(clean).skip_while(|w| !SHELLS.contains(&base(w)) && !matches!(base(w), "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "perl" | "ruby" | "php"));
-        w.next();
-        w.find(|x| !x.starts_with('-') && *x != "run").and_then(|x| x.rsplit_once('.')).is_some_and(|(_, e)| NOT_CODE.contains(&e.to_ascii_lowercase().as_str()))
+/// The words of a shell line without their quotes, so a quoted path with spaces is one word; `;` marks where a command ends.
+fn shell_words(cmd: &str) -> Vec<String> {
+    let (mut out, mut cur, mut q) = (vec![], String::new(), None::<char>);
+    for c in cmd.chars() {
+        match (q, c) {
+            (Some(k), c) if c == k => q = None,
+            (None, '"' | '\'' | '`') => q = Some(c),
+            (None, c) if c.is_whitespace() || matches!(c, ';' | '|' | '&') => {
+                out.push(std::mem::take(&mut cur));
+                if !matches!(c, ' ' | '\t') {
+                    out.push(";".into());
+                }
+            }
+            (None, '(') if cur.is_empty() || cur == "$" => cur.clear(),
+            (_, c) => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.retain(|w| !w.is_empty());
+    out
+}
+
+/// The file name says font, image, media or text, or it is in a fonts folder without a script's extension: not code.
+fn not_code(f: &str) -> bool {
+    const EXT: &[&str] = &["ttf", "otf", "woff", "woff2", "eot", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "svg", "mp3", "mp4", "wav", "pdf", "css", "dict", "txt"];
+    const CODE: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "sh", "bash", "rb", "pl", "php"];
+    let f = if f.contains('(') { f } else { f.trim_end_matches(')') };
+    let f = f.rsplit_once(['/', '\\']).map_or(("", f), |(d, n)| (d, n));
+    let fonts = f.0.rsplit(['/', '\\']).next() == Some("fonts");
+    f.1.rsplit_once('.').is_some_and(|(_, e)| {
+        let e = e.to_ascii_lowercase();
+        EXT.contains(&e.as_str()) || fonts && !CODE.contains(&e.as_str())
     })
+}
+
+/// `node ./fonts/fa-solid.woff2`: how malware hides in a repo or package. No honest project does this.
+fn runs_disguised(cmd: &str) -> bool {
+    const RUN: &[&str] = &["node", "nodejs", "bun", "deno", "python", "python3", "perl", "ruby", "php", "sh", "bash", "zsh", "dash"];
+    let words = shell_words(cmd);
+    words.split(|w| w == ";").any(|w| {
+        let mut w = w.iter().skip_while(|w| !RUN.contains(&w.rsplit('/').next().unwrap_or("")));
+        w.next();
+        w.find(|x| !x.starts_with('-') && *x != "run").is_some_and(|x| not_code(x))
+    }) || words.iter().any(|w| w.len() < cmd.len() && w.contains(' ') && runs_disguised(w)) // `sh -c "node x.ttf"`
 }
 
 /// Every command that hooks, MCP servers, auto-run tasks and `initializeCommand` run: line, command, rule for remote code.
