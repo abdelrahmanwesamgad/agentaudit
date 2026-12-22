@@ -19,7 +19,7 @@ This one is real: a file named like a font that is really a script, started by a
 It also audits your own setup: exposed keys, permission rules that allow everything, unpinned MCP servers.
 
 - Never runs anything, never opens a network connection, never prints a secret's value.
-- Rust with zero dependencies. macOS, Linux and Windows.
+- Rust with no third-party dependencies. macOS, Linux and Windows.
 - `--json` for scripts. Exit code 1 on any HIGH finding, 2 on wrong usage.
 
 ## Install
@@ -90,7 +90,7 @@ The job fails on any HIGH finding. It downloads the release binary and checks it
 | `.npmrc` | `dangerously-allow-all-scripts=true` (MEDIUM): npm 12 would run every package's install script without asking. Nothing else in the file is checked |
 | `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json` | tasks that start when the folder is opened (HIGH when they download and run code, MEDIUM when their terminal is hidden, else LOW), an `initializeCommand` that downloads and runs code on your own machine |
 | Hooks of Cursor, Windsurf, Gemini (`.cursor/hooks.json` and the like), GitHub Copilot (`.github/hooks/*.json`, `.github/copilot/settings*.json`) and Grok Build (`.grok/hooks/*.json`) | the same checks as Claude Code hooks, for every shell or system the hook names |
-| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code |
+| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code, sends your keys, logins or environment variables away, or runs hidden (base64, hex) code. A script that only names a login file, as a guard does, is MEDIUM |
 | Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.cursor/rules`, ...) | text you cannot see but a model reads: invisible Unicode, direction-changing characters |
 | `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
 

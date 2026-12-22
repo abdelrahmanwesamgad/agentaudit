@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline", ".zed"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "venv", ".venv"];
 const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
+/// What postscan looks for in install scripts that is just as bad in a script a hook, MCP server or task starts.
+const SCRIPT_RULES: &[&str] = &["install-credential-egress", "install-env-egress", "install-hidden-code", "install-runs-download"];
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 fn is_env(n: &str) -> bool {
@@ -31,6 +33,25 @@ fn unchecked_config(p: &Path) -> bool {
 /// Files VS Code reads auto-run tasks from.
 fn has_tasks(p: &Path) -> bool {
     p.ends_with(".vscode/tasks.json") || p.extension().is_some_and(|e| e == "code-workspace")
+}
+
+/// The worst thing postscan finds in a script. Hooks that guard `~/.ssh` name it too, next to words like `curl`, so a
+/// login file counts as HIGH only on a line that opens it or builds its path; elsewhere it is MEDIUM.
+fn script_hit(script: &str) -> Option<(Sev, postscan::rules::Hit)> {
+    let only = |keep: &dyn Fn(&str) -> bool| script.lines().map(|l| if keep(l) { l } else { "" }).collect::<Vec<_>>().join("\n");
+    let hits = |t: &str| postscan::rules::check_script_text(t).into_iter().filter(|h| SCRIPT_RULES.contains(&h.rule)).collect::<Vec<_>>();
+    let code = only(&|l| !l.trim_start().starts_with(['#', '*']) && !l.trim_start().starts_with("//"));
+    let mut found = hits(&code);
+    if let Some(i) = found.iter().position(|h| h.rule != "install-credential-egress") {
+        return Some((Sev::High, found.swap_remove(i)));
+    }
+    let named = found.pop()?;
+    let opens = |l: &str| {
+        let l = l.to_ascii_lowercase();
+        !l.contains("re.compile") && ["readfile", "open(", "read_text", "cat ", "cp ", "tar ", "zip ", "base64 ", "=@", "$(<", "homedir", "expanduser", "path.home()"].iter().any(|w| l.contains(w))
+    };
+    let opened = code.lines().map(|l| if opens(l) { l } else { "" }).collect::<Vec<_>>().join("\n") + "\nfetch(";
+    Some(hits(&opened).into_iter().find(|h| h.rule == "install-credential-egress").map_or((Sev::Medium, named), |h| (Sev::High, h)))
 }
 
 /// Copilot and Grok Build run the hooks in every JSON file of these folders.
@@ -223,9 +244,12 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                     let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else if hook_file(f) { dir.ancestors().nth(2).unwrap_or(base) } else { dir };
                     for (line, w, rule) in local_scripts(&r, &n) {
                         let p = project.join(&w);
-                        let bad = small_file(&p) && fs::read(&p).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)));
-                        if bad {
+                        let Some(bytes) = small_file(&p).then(|| fs::read(&p).ok()).flatten() else { continue };
+                        let script = String::from_utf8_lossy(&bytes);
+                        if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)) {
                             out.push(Finding { sev: Sev::High, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
+                        } else if let Some((sev, h)) = script_hit(&script) {
+                            out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {})", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
                         }
                     }
                 }
