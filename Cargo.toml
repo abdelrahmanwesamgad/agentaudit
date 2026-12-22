@@ -1,7 +1,7 @@
 [package]
 repository = "https://github.com/abdelrahmanwesamgad/agentaudit"
 name = "agentaudit"
-version = "0.1.19"
+version = "0.1.20"
 edition = "2021"
 description = "Read-only audit of how AI coding agents are configured on your own machine or repo"
 license = "MIT"
@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # our own scanner for install scripts; hook scripts are judged by the same rules
-postscan = { git = "https://github.com/abdelrahmanwesamgad/postscan", rev = "aff94fc6ab619f19c2ab08f882a5f77e7a1429ec" }
+postscan = { git = "https://github.com/abdelrahmanwesamgad/postscan", rev = "bd83ec0625539ccea8e8f89a041f8eaaa934cc47" }
 
 [dev-dependencies]
 tempfile = "3"
