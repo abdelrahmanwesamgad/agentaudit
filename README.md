@@ -44,14 +44,16 @@ The job fails on any HIGH finding. It downloads the release binary and checks it
 | Area | Examples |
 |---|---|
 | Secrets in agent/env files | known key prefixes, JWTs, private keys, secret-named assignments, high-entropy strings. Prints kind and length only, never the value. |
-| Claude Code `.claude/settings*.json` (and any JSON with `allow` / `allowedTools` / `hooks`) | `Bash(*)`, curl-pipe-sh, `rm -rf`, force push, sudo, `bash -c`, reads of `~/.ssh` / `.aws` / `.env`, `defaultMode: bypassPermissions`, `skipDangerousModePermissionPrompt`, `enableAllProjectMcpServers`, hooks running shell (HIGH when piping to a shell / eval / base64 payloads) |
-| MCP configs (`.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`, `.cursor/*`, `.vscode/mcp.json`) | unpinned `npx`/`bunx`/`uvx`/`pnpm dlx`/`pipx run` packages, remote http servers without an auth header, plain `http://` to a remote host, filesystem roots of `/`, `~`, `$HOME`, `/Users/x`, literal secrets in `env`/`headers`/URL query |
+| Claude Code `.claude/settings*.json` (and any JSON with `allow` / `allowedTools` / `hooks`) | `Bash(*)`, curl-pipe-sh, `rm -rf`, force push, sudo, `bash -c`, reads of `~/.ssh` / `.aws` / `.env`, `defaultMode: bypassPermissions`, `skipDangerousModePermissionPrompt`, `enableAllProjectMcpServers`, hooks running shell (HIGH when the hook, or a script in the repo it runs, downloads code and runs it, or sends credentials), hooks posting to a remote address, `statusLine` / `apiKeyHelper` style commands that download and run code, `ANTHROPIC_BASE_URL` pointing at another server, `additionalDirectories` of `/` or `~` |
+| `.claude/commands`, `skills`, `agents` (`*.md`) | commands that run while the file loads and download code or send secrets, `permissionMode: bypassPermissions`, known key formats |
+| Codex `config.toml` | `sandbox_mode = "danger-full-access"`, settings that download and run code |
+| MCP configs (`.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`, `.cursor/*`, `.vscode/mcp.json`) | unpinned `npx`/`bunx`/`uvx`/`pnpm dlx`/`pipx run` packages, remote http servers without an auth header, plain `http://` to a remote host, servers that download and run code at start, filesystem roots of `/`, `~`, `$HOME`, `/Users/x` (also as a docker mount), literal secrets in `env`/`headers`/URL query |
 | `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
 
 HIGH means fix it now. A remote MCP server without an auth header is LOW (most sign in with OAuth). An `.env*` file missing from `.gitignore` is HIGH only when a secret is seen in it. Secret-named values in `.env.example`-style templates are MEDIUM; known key formats are HIGH anywhere.
 
 Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
-`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.aider*`, plus the top-level files of `.claude/`, `.cursor/` (+ `rules/`),
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.aider*`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
 `.codex/`, `.gemini/`, `.windsurf/`, `.continue/`, `.roo/`, `.cline/`.
 
 ## Threat model
@@ -66,10 +68,10 @@ A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.jso
 - Not a vulnerability scanner: it does not look inside MCP packages or know which versions are malicious. "Pinned" only means a version is written down.
 - Heuristics. False positives (high-entropy path-like tokens) and false negatives (secrets in unusual shapes, obfuscated commands, rules phrased in a way the string matching misses) both happen. Absence of findings is not a clean bill of health.
 - Permission rules are matched as strings, not evaluated the way the agent evaluates them. `deny` and `ask` lists are not used to cancel an `allow`, so a risky allow that a deny covers is still reported.
-- JSON may contain comments and trailing commas. A file that still cannot be parsed gives a MEDIUM "not parsed" finding and skips structural checks (the secret scan still runs). TOML/YAML configs (Codex `config.toml`, Aider yml) get the secret scan only, no structural checks.
+- JSON may contain comments and trailing commas. A file that still cannot be parsed gives a MEDIUM "not parsed" finding and skips structural checks (the secret scan still runs). Codex `config.toml` is checked line by line, not parsed. Aider yml gets the secret scan only.
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
 - `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
-- Inside agent directories only top-level files are read (no transcripts, plugin caches). Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding; other skipped files are not mentioned. Invalid UTF-8 is read lossily.
+- Inside agent directories only top-level files, `rules/`, and the markdown in `.claude/commands`, `skills` and `agents` are read (no transcripts, plugin caches). Scripts that an MCP server or a skill runs are not opened; `.vscode/tasks.json` and dev containers are not checked. Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding; other skipped files are not mentioned. Invalid UTF-8 is read lossily.
 - Scanned files are treated as hostile: the `.gitignore` matcher is linear-time per pattern (at most 10,000 patterns), `\uXXXX` escapes are decoded, the last duplicate JSON key wins (as in `JSON.parse`), and control characters in printed findings are replaced with `?`. Not tested on Windows.
 - A literal secret in an ignored `.env` is reported LOW, not zero: any agent running there can read it.
 - Rule names and severities are my judgment, not a standard. Not independently validated against other tools.

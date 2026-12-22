@@ -1,5 +1,5 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
-use crate::checks::check_json;
+use crate::checks::{check_json, check_text, hook_scripts, runs_remote};
 use crate::json;
 use crate::secrets::scan_line;
 use crate::{Finding, Sev};
@@ -26,6 +26,26 @@ fn small_file(p: &Path) -> bool {
 /// Config an agent would load but `small_file` refuses (symlink, over the size cap): listed so the scan can say it was not checked.
 fn unchecked_config(p: &Path) -> bool {
     p.extension().is_some_and(|e| e == "json") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+const MD_DIRS: &[&str] = &["commands", "skills", "agents"];
+
+fn in_claude_md_dir(p: &Path) -> bool {
+    let c: Vec<_> = p.iter().collect();
+    c.windows(2).any(|w| w[0] == ".claude" && MD_DIRS.iter().any(|d| w[1] == *d))
+}
+
+/// Markdown under `.claude/commands`, `skills` and `agents`. Symlinks are not followed.
+fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut v: Vec<_> = fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    v.sort();
+    for p in v {
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            walk_md(&p, out);
+        } else if p.extension().is_some_and(|e| e == "md") && small_file(&p) {
+            out.push(p);
+        }
+    }
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -57,6 +77,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
                 for f in sub {
                     if small_file(&f) || unchecked_config(&f) {
                         out.push(f);
+                    } else if name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
+                        walk_md(&f, out);
                     } else if f.ends_with("rules") && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
                         let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                         rs.sort();
@@ -144,8 +166,13 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
+        let docs = in_claude_md_dir(f);
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {
+                // skill docs are full of `API_KEY="your-key"` examples: only known key formats count there
+                if docs && (!strong || kind == "secret-named assignment") {
+                    continue;
+                }
                 let (sev, rule, fix) = if env_ignored {
                     (Sev::Low, "secret-in-ignored-env", "ok if never committed; note any agent run here can read it")
                 } else if strong && is_env_template(&name) && kind == "secret-named assignment" {
@@ -161,9 +188,23 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         }
         if name.ends_with(".json") {
             match json::parse(&text) {
-                Ok(n) => check_json(&r, &n, &mut out),
+                Ok(n) => {
+                    check_json(&r, &n, &mut out);
+                    let dir = f.parent().unwrap_or(base);
+                    let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().any(|a| d == *a)) { dir.parent().unwrap_or(base) } else { dir };
+                    for (line, w) in hook_scripts(&n) {
+                        let p = project.join(&w);
+                        let bad = small_file(&p) && fs::read(&p).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)));
+                        if bad {
+                            out.push(Finding { sev: Sev::High, file: r.clone(), line, rule: "hook-remote-exec", msg: format!("hook runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
+                        }
+                    }
+                }
                 Err((line, m)) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "parse", msg: format!("not parsed as JSON ({m}); structural checks skipped"), fix: "fix the syntax, then scan again".into() }),
             }
+        }
+        if name == "config.toml" || (name.ends_with(".md") && docs) {
+            check_text(&r, &text, &mut out);
         }
         if is_repo && is_env(&name) && !is_env_template(&name) && !ignored(&pats, &r) {
             // committing a `.env.production` with plain settings is a normal convention; one with a secret in it is a leak

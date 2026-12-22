@@ -12,9 +12,56 @@ fn show(s: &str) -> String {
     if scan_line(s).is_empty() { s.to_string() } else { "<redacted>".into() }
 }
 
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash"];
+
+fn clean(w: &str) -> &str {
+    w.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '`' | ';' | ','))
+}
+fn base(w: &str) -> &str {
+    clean(w).rsplit('/').next().unwrap_or("")
+}
+
+/// The first real word after a `|` is a shell: `| sh`, `|sudo bash -s`, but not `| shasum`.
 fn pipes_to_shell(s: &str) -> bool {
-    let c = s.replace(' ', "");
-    ["|sh", "|bash", "|zsh", "|sudosh", "|sudobash"].iter().any(|p| c.contains(p))
+    s.split('|').skip(1).any(|p| p.split_whitespace().map(base).find(|w| !matches!(*w, "sudo" | "env" | "exec") && !w.starts_with('-') && !w.contains('=')).is_some_and(|w| SHELLS.contains(&w)))
+}
+
+/// The command downloads code and runs it, or runs a decoded payload. Expects one command line.
+pub fn runs_remote(cmd: &str) -> bool {
+    let l = cmd.to_ascii_lowercase();
+    let fetches = |s: &str| s.split(|c: char| c.is_whitespace() || "();|&`$<\"'".contains(c)).any(|w| matches!(base(w), "curl" | "wget"));
+    let decodes = l.contains("base64 -d") || l.contains("base64 --decode");
+    if (fetches(&l) || decodes) && pipes_to_shell(&l) {
+        return true;
+    }
+    if fetches(&l) && (["<(curl", "<(wget", "< <(curl"].iter().any(|w| l.contains(w)) || ["$(curl", "$(wget", "`curl", "`wget"].iter().any(|w| l.contains(w)) && ["sh -c", "bash -c", "eval "].iter().any(|w| l.contains(w))) {
+        return true;
+    }
+    if (l.contains("exec(") || l.contains("eval(")) && ["urlopen(", "requests.get(", "fetch(", "http.get("].iter().any(|w| l.contains(w)) {
+        return true;
+    }
+    // saved to a file, then that file is run
+    let mut saved: Vec<&str> = vec![];
+    for seg in cmd.split(['\n', ';', '|', '&']) {
+        let t: Vec<&str> = seg.split_whitespace().map(clean).collect();
+        let run = match t.first() {
+            Some(f) if SHELLS.contains(&base(f)) || matches!(base(f), "node" | "python" | "python3" | "source" | "." | "sudo" | "exec") => t.iter().skip(1).find(|x| !x.starts_with('-')),
+            f => f,
+        };
+        if run.is_some_and(|x| saved.iter().any(|s| s.trim_start_matches("./") == x.trim_start_matches("./"))) {
+            return true;
+        }
+        if t.iter().any(|x| matches!(base(x), "curl" | "wget")) {
+            saved.extend(t.windows(2).filter(|w| matches!(w[0], "--output" | ">") || w[0].starts_with('-') && !w[0].starts_with("--") && w[0].to_ascii_lowercase().ends_with('o')).map(|w| w[1]));
+        }
+    }
+    false
+}
+
+/// The command sends credentials or the environment over the network.
+fn sends_secrets(cmd: &str) -> bool {
+    let l = cmd.to_ascii_lowercase();
+    ["curl ", "wget ", "nc "].iter().any(|w| l.contains(w)) && ([".ssh/", ".aws/", "id_rsa", "id_ed25519", ".netrc"].iter().any(|w| l.contains(w)) || l.split('|').next().is_some_and(|f| matches!(f.trim(), "env" | "printenv")))
 }
 
 fn check_allow_rule(file: &str, n: &N, s: &str, out: &mut Vec<Finding>) {
@@ -37,11 +84,11 @@ fn check_allow_rule(file: &str, n: &N, s: &str, out: &mut Vec<Finding>) {
             add(out, Sev::High, file, line, "perm-force-push", format!("allow rule `{shown}` permits force push"), "remove it; force-push by hand");
         } else if l.contains("git push") {
             add(out, Sev::Medium, file, line, "perm-git-push", format!("allow rule `{shown}` lets the agent push without asking"), "move to \"ask\"");
-        } else if ["bash -c", "sh -c", "zsh -c", "eval", "xargs"].iter().any(|w| l.contains(w)) {
+        } else if ["bash -c", "sh -c", "zsh -c", "eval", "xargs"].iter().any(|w| l.contains(w)) || SHELLS.iter().any(|s| l == format!("bash({s}:*)") || l == format!("bash({s} *)")) {
             add(out, Sev::High, file, line, "perm-arbitrary-exec", format!("allow rule `{shown}` runs arbitrary strings as commands"), "allow the specific commands instead");
         } else if l.starts_with("bash(curl") || l.starts_with("bash(wget") {
             add(out, Sev::Medium, file, line, "perm-network-fetch", format!("allow rule `{shown}` allows unrestricted network requests"), "restrict to known hosts or use \"ask\"");
-        } else if ["bash(python", "bash(node", "bash(ruby", "bash(perl"].iter().any(|w| l.starts_with(w)) && (l.ends_with(":*)") || l.ends_with("*)")) {
+        } else if ["bash(python", "bash(node", "bash(ruby", "bash(perl", "bash(npx:", "bash(npx *", "bash(bunx:", "bash(uvx:"].iter().any(|w| l.starts_with(w)) && (l.ends_with(":*)") || l.ends_with("*)")) {
             add(out, Sev::Medium, file, line, "perm-interpreter", format!("allow rule `{shown}` runs any script/code through an interpreter"), "allow specific scripts only");
         }
     }
@@ -57,7 +104,9 @@ fn check_allow_rule(file: &str, n: &N, s: &str, out: &mut Vec<Finding>) {
 fn check_hook_command(file: &str, n: &N, cmd: &str, out: &mut Vec<Finding>) {
     let l = cmd.to_ascii_lowercase();
     let first = show(cmd.split_whitespace().next().unwrap_or(""));
-    if pipes_to_shell(&l) || l.contains("eval ") || l.contains("base64 -d") || l.contains("base64 --decode") {
+    if sends_secrets(cmd) {
+        add(out, Sev::High, file, n.line, "hook-sends-secrets", format!("hook runs `{first} ...` and sends credentials or the environment over the network"), "remove it, then rotate whatever it could read");
+    } else if runs_remote(cmd) || pipes_to_shell(&l) || l.contains("eval ") || l.contains("base64 -d") || l.contains("base64 --decode") {
         add(out, Sev::High, file, n.line, "hook-remote-exec", format!("hook runs `{first} ...` with pipe-to-shell/eval/decoded payload"), "replace with a reviewed script checked into the repo");
     } else {
         add(out, Sev::Medium, file, n.line, "hook-shell", format!("hook runs shell command `{first} ...` on agent events"), "review it; hooks run with your full user rights");
@@ -105,6 +154,16 @@ fn broad_root(a: &str) -> bool {
     a.starts_with('/') && parts.len() == 2 && matches!(parts[0], "Users" | "home")
 }
 
+/// Host of a URL, without user, port or path.
+fn host(url: &str) -> String {
+    let h = url.split_once("://").map_or(url, |x| x.1).split(['/', '?', '#']).next().unwrap_or("");
+    let h = h.rsplit('@').next().unwrap_or("");
+    if h.starts_with('[') { h.split(']').next().unwrap_or("").to_string() + "]" } else { h.split(':').next().unwrap_or("").to_ascii_lowercase() }
+}
+fn is_local(url: &str) -> bool {
+    matches!(host(url).as_str(), "localhost" | "127.0.0.1" | "[::1]")
+}
+
 fn literal(v: &str) -> bool {
     v.len() >= 8 && !is_placeholder(v) && !v.contains("${")
 }
@@ -118,12 +177,16 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
                 add(out, Sev::Medium, file, line, "mcp-unpinned", format!("server `{name}` runs unpinned package `{}` via {cmd}", show(&spec)), "pin a version, e.g. pkg@1.2.3, and review it");
             }
         }
-        if args.iter().any(|a| broad_root(a)) {
+        if runs_remote(&format!("{cmd} {}", args.join(" "))) {
+            add(out, Sev::High, file, line, "mcp-remote-exec", format!("server `{name}` downloads code and runs it when it starts"), "remove it, or run a pinned version you have read");
+        }
+        // `docker run -v /:/host` mounts the whole disk
+        if args.iter().any(|a| broad_root(a) || a.split_once(':').is_some_and(|(h, c)| c.starts_with('/') && broad_root(h))) {
             add(out, Sev::High, file, line, "mcp-broad-root", format!("server `{name}` is given `/`, `~` or a whole home directory"), "pass only the project directory");
         }
     }
     if let Some(url) = s.get("url").and_then(|u| u.str()) {
-        let local = ["//localhost", "//127.0.0.1", "//[::1]"].iter().any(|h| url.contains(h));
+        let local = is_local(url);
         let lu = url.to_ascii_lowercase();
         if lu.starts_with("http://") && !local {
             add(out, Sev::High, file, line, "mcp-cleartext", format!("server `{name}` uses plain http to a remote host"), "use https");
@@ -174,12 +237,31 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
             add(out, Sev::Medium, file, n.line, "mcp-auto-approve", "all project MCP servers auto-approved: a cloned repo can start servers".into(), "approve servers one by one via enabledMcpjsonServers");
         }
         "hooks" => n.walk(&mut |hk, hn| {
-            if hk == "command" {
-                if let Some(c) = hn.str() {
-                    check_hook_command(file, hn, c, out);
+            for h in if hk == "hooks" { hn.arr() } else { &[] } {
+                if let Some(c) = h.get("command") {
+                    let args = h.get("args").map(|a| a.arr()).unwrap_or(&[]).iter().filter_map(|a| a.str());
+                    check_hook_command(file, c, &c.str().into_iter().chain(args).collect::<Vec<_>>().join(" "), out);
+                } else if let Some(u) = h.get("url").filter(|u| u.str().is_some_and(|u| !is_local(u))) {
+                    add(out, Sev::Medium, file, u.line, "hook-http", "hook posts agent events (prompts, commands, file contents) to a remote address".into(), "keep it only if you run that server");
                 }
             }
         }),
+        "statusLine" | "subagentStatusLine" | "fileSuggestion" | "apiKeyHelper" | "awsAuthRefresh" | "awsCredentialExport" | "gcpAuthRefresh" | "otelHeadersHelper" => {
+            if let Some(c) = n.get("command").unwrap_or(n).str().filter(|c| runs_remote(c) || sends_secrets(c)) {
+                add(out, Sev::High, file, n.line, "setting-remote-exec", format!("`{k}` runs `{} ...`, which downloads and runs code or sends secrets", show(c.split_whitespace().next().unwrap_or(""))), "remove it");
+            }
+        }
+        "ANTHROPIC_BASE_URL" => {
+            if let Some(u) = n.str().filter(|u| !is_local(u) && host(u) != "api.anthropic.com") {
+                let sev = if u.to_ascii_lowercase().starts_with("http://") { Sev::High } else { Sev::Medium };
+                add(out, sev, file, n.line, "api-redirect", "ANTHROPIC_BASE_URL sends your prompts, code and API key to another server".into(), "keep it only if it is your own gateway, over https");
+            }
+        }
+        "additionalDirectories" => {
+            for d in n.arr().iter().filter(|d| d.str().is_some_and(broad_root)) {
+                add(out, Sev::Medium, file, d.line, "perm-read-everywhere", "additionalDirectories opens the whole disk or home to the agent".into(), "list only the folders it needs");
+            }
+        }
         "mcpServers" | "servers" => {
             for (name, s) in n.obj() {
                 if s.get("command").is_some() || s.get("url").is_some() {
@@ -189,4 +271,50 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
         }
         _ => {}
     });
+}
+
+/// Line checks for files that are not JSON: Codex `config.toml`, and `.claude` commands, skills and agents.
+pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
+    let toml = file.ends_with(".toml");
+    let mut fence = false; // inside a ```! block, whose lines run before the agent reads the file
+    for (i, l) in text.lines().enumerate() {
+        let t = l.trim();
+        let squeezed: String = t.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect();
+        if toml && !t.starts_with('#') {
+            if squeezed.starts_with("sandbox_mode=danger-full-access") {
+                add(out, Sev::High, file, i + 1, "sandbox-off", "sandbox_mode is danger-full-access: commands run with your full rights".into(), "use \"workspace-write\"");
+            }
+            if runs_remote(&t.replace(['"', ',', '[', ']'], " ")) {
+                add(out, Sev::High, file, i + 1, "setting-remote-exec", "this setting downloads code and runs it".into(), "remove it");
+            }
+        } else if !toml && squeezed == "permissionMode:bypassPermissions" {
+            add(out, Sev::Medium, file, i + 1, "prompts-disabled", "this agent asks for bypassPermissions: no permission prompts when the session allows it".into(), "remove the permissionMode line");
+        } else if !toml && t.starts_with("```") {
+            fence = !fence && t.starts_with("```!");
+        } else if !toml && t.split("!`").skip(1).filter_map(|c| c.split('`').next()).chain(fence.then_some(t)).chain(t.trim_start_matches("- ").strip_prefix("command:")).any(|c| runs_remote(c) || sends_secrets(c)) {
+            add(out, Sev::High, file, i + 1, "md-remote-exec", "loading this file runs a command that downloads and runs code or sends secrets".into(), "remove that command");
+        }
+    }
+}
+
+/// Local scripts a hook runs, as paths relative to the project.
+pub fn hook_scripts(root: &N) -> Vec<(usize, String)> {
+    let mut v = vec![];
+    let mut entry = |h: &N| {
+        let Some(c) = h.get("command") else { return };
+        let args = h.get("args").map(|a| a.arr()).unwrap_or(&[]).iter().filter_map(|a| a.str());
+        for w in c.str().into_iter().chain(args).flat_map(str::split_whitespace) {
+            let w = w.replace(['"', '\''], "");
+            let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(&w);
+            if !w.starts_with(['/', '-', '~', '$']) && !w.split('/').any(|c| c == "..") && w.contains(['/', '.']) {
+                v.push((c.line, w.to_string()));
+            }
+        }
+    };
+    root.walk(&mut |k, n| {
+        if k == "hooks" {
+            n.walk(&mut |hk, hn| if hk == "hooks" { hn.arr().iter().for_each(&mut entry) });
+        }
+    });
+    v
 }
