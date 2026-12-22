@@ -162,6 +162,15 @@ fn linked_or_padded_config_is_reported() {
         std::fs::write(d.join("docs/settings.json"), BAD).unwrap();
         symlink("docs", d.join(".claude")).unwrap();
     }), 1);
+    assert_eq!(reported(&|d| { // .vscode/tasks.json -> other file
+        std::fs::create_dir(d.join(".vscode")).unwrap();
+        std::fs::write(d.join("t.json"), "{}").unwrap();
+        symlink("../t.json", d.join(".vscode/tasks.json")).unwrap();
+    }), 1);
+    assert_eq!(reported(&|d| { // .vscode -> other directory
+        std::fs::create_dir(d.join("docs")).unwrap();
+        symlink("docs", d.join(".vscode")).unwrap();
+    }), 1);
     assert_eq!(reported(&|d| std::fs::write(d.join(".mcp.json"), " ".repeat(2 * 1024 * 1024 + 1) + BAD).unwrap()), 1);
     assert_eq!(reported(&|d| { // ordinary: CLAUDE.md -> AGENTS.md
         std::fs::write(d.join("AGENTS.md"), "hi").unwrap();

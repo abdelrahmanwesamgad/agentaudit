@@ -25,7 +25,12 @@ fn small_file(p: &Path) -> bool {
 
 /// Config an agent would load but `small_file` refuses (symlink, over the size cap): listed so the scan can say it was not checked.
 fn unchecked_config(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e == "json") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+    p.extension().is_some_and(|e| e == "json" || e == "code-workspace") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+/// Files VS Code reads auto-run tasks from.
+fn has_tasks(p: &Path) -> bool {
+    p.ends_with(".vscode/tasks.json") || p.extension().is_some_and(|e| e == "code-workspace")
 }
 
 const MD_DIRS: &[&str] = &["commands", "skills", "agents"];
@@ -60,7 +65,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(ft) = fs::symlink_metadata(&p).map(|m| m.file_type()) else { continue };
         if ft.is_symlink() {
             // CLAUDE.md -> AGENTS.md style links are common and harmless; linked config is not
-            if AGENT_DIRS.contains(&name.as_str()) || (NAMES.contains(&name.as_str()) && unchecked_config(&p)) {
+            if AGENT_DIRS.contains(&name.as_str()) || name == ".vscode" || ((NAMES.contains(&name.as_str()) || has_tasks(&p)) && unchecked_config(&p)) {
                 out.push(p);
             }
             continue;
@@ -88,7 +93,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || (name == "tasks.json" && dir.ends_with(".vscode")) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
+        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -167,7 +172,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         // image names and task arguments look like random strings, as examples in docs do
-        let docs = in_claude_md_dir(f) || name == "tasks.json" || name.ends_with("devcontainer.json");
+        let docs = in_claude_md_dir(f) || has_tasks(f) || name.ends_with("devcontainer.json");
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {
                 // skill docs are full of `API_KEY="your-key"` examples: only known key formats count there
@@ -187,7 +192,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 out.push(Finding { sev, file: r.clone(), line: i + 1, rule, msg: format!("{kind} ({len} chars)"), fix: fix.into() });
             }
         }
-        if name.ends_with(".json") {
+        if name.ends_with(".json") || has_tasks(f) {
             match json::parse(&text) {
                 Ok(n) => {
                     check_json(&r, &n, &mut out);

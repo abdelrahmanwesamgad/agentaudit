@@ -49,7 +49,7 @@ fn check(s: &str) -> bool {
     if let Ok(n) = &json {
         agentaudit::checks::check_json(".claude/settings.json", n, &mut vec![]);
         agentaudit::checks::check_json(".mcp.json", n, &mut vec![]);
-        for f in [".vscode/tasks.json", ".devcontainer/devcontainer.json"] {
+        for f in [".vscode/tasks.json", "a.code-workspace", ".devcontainer/devcontainer.json"] {
             agentaudit::checks::check_json(f, n, &mut vec![]);
             agentaudit::checks::local_scripts(f, n);
         }

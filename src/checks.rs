@@ -294,7 +294,11 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
 
 /// Tasks VS Code (and Cursor) starts by itself when the folder is opened.
 fn auto_tasks<'a>(file: &str, root: &'a N) -> Vec<&'a N> {
-    let tasks = root.get("tasks").filter(|_| file.ends_with("tasks.json")).map_or(&[][..], |t| t.arr());
+    let tasks = match root.get("tasks") {
+        Some(t) if file.ends_with(".code-workspace") => t.get("tasks"),
+        t => t.filter(|_| file.ends_with("tasks.json")),
+    };
+    let tasks = tasks.map_or(&[][..], |t| t.arr());
     tasks.iter().filter(|t| t.get("runOptions").and_then(|r| r.get("runOn")).and_then(|r| r.str()) == Some("folderOpen")).collect()
 }
 
