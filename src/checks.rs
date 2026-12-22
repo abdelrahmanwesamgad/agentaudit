@@ -92,7 +92,11 @@ fn runs_remote_windows(cmd: &str) -> bool {
     }
     let l = cmd.to_ascii_lowercase().replace("||", ";");
     let has = |s: &str, names: &[&str]| s.split(|c: char| c.is_whitespace() || "();|&`$<>\"'{}=,[]".contains(c)).any(|w| names.contains(&program(w)));
-    let fetches = |s: &str| has(s, &["iwr", "irm", "curl", "wget", "invoke-webrequest", "invoke-restmethod", "start-bitstransfer", "bitsadmin", "certutil"]) || s.contains(".downloadstring(") || s.contains(".downloadfile(");
+    // with an argument after it: a list of command names (`cmd|curl|cut`) fetches nothing
+    let fetches = |s: &str| s.trim().rsplit_once(char::is_whitespace).is_some_and(|(s, _)| s.split_whitespace().any(|w| {
+        let w = w.trim_end_matches(['"', '\'']).rsplit(|c| "();|&`$<>\"'{}=,[]".contains(c)).next().unwrap_or("");
+        matches!(program(w), "iwr" | "irm" | "curl" | "wget" | "invoke-webrequest" | "invoke-restmethod" | "start-bitstransfer" | "bitsadmin")
+    })) || s.contains("certutil") && s.contains("urlcache") || s.contains(".downloadstring(") || s.contains(".downloadfile(");
     if fetches(&l) && (has(&l, &["iex", "invoke-expression"]) || l.split('|').skip(1).any(|p| p.split_whitespace().next().is_some_and(|w| matches!(program(w), "cmd" | "powershell" | "pwsh")))) {
         return true;
     }
@@ -103,7 +107,7 @@ fn runs_remote_windows(cmd: &str) -> bool {
             return true;
         }
         if fetches(seg) {
-            saved.extend(t.iter().filter(|w| !w.contains("://") && [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".hta"].iter().any(|e| w.ends_with(e)) && !fetches(w)).map(|w| program(w)));
+            saved.extend(t.iter().filter(|w| !w.contains("://") && [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".hta"].iter().any(|e| w.ends_with(e))).map(|w| program(w)));
         } else {
             let start = t.iter().position(|w| !matches!(program(w), "start" | "start-process" | "call" | "powershell" | "pwsh" | "cmd" | "cscript" | "wscript" | "msiexec") && !w.starts_with(['-', '/'])).map(|i| t[i]);
             if start.is_some_and(|w| saved.contains(&program(w))) {
