@@ -57,6 +57,24 @@ pub fn script_hit(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hi
     Some(hits(&opened).into_iter().find(|h| h.rule == "install-credential-egress").map_or((Sev::Medium, named), |h| (Sev::High, h)))
 }
 
+fn is_shell(name: &str, script: &str) -> bool {
+    name.ends_with("sh") || script.lines().next().is_some_and(|l| l.starts_with("#!") && l.ends_with("sh"))
+}
+
+/// A skill's script runs with your rights when the agent follows the skill. Installing a tool with `curl … | sh`
+/// is common in honest skills, so only theft and hidden code are HIGH.
+fn check_skill_script(file: &str, text: &str, out: &mut Vec<Finding>) {
+    let (sev, line, what) = if let Some((sev, h)) = script_hit(text, is_shell(file, text)) {
+        let sure = h.rule != "install-runs-download" && text.len() <= BUNDLE_BYTES;
+        (if sure { sev } else { Sev::Medium }, h.line, h.msg.trim_start_matches("install script ").to_string())
+    } else if let Some(i) = text.lines().position(|l| !l.trim_start().starts_with(['#', '/', '*']) && runs_remote(l)) {
+        (Sev::Medium, i + 1, "downloads code and runs it".into())
+    } else {
+        return;
+    };
+    out.push(Finding { sev, file: file.into(), line, rule: "skill-script", msg: format!("a script of this skill {what}"), fix: "read the script before you let an agent use this skill".into() });
+}
+
 /// Copilot and Grok Build run the hooks in every JSON file of these folders.
 fn hook_file(p: &Path) -> bool {
     p.extension().is_some_and(|e| e == "json") && p.parent().is_some_and(|d| [".github/hooks", ".github/copilot", ".grok/hooks"].iter().any(|h| d.ends_with(h)))
@@ -78,15 +96,24 @@ fn in_claude_md_dir(p: &Path) -> bool {
     c.windows(2).any(|w| w[0] == ".claude" && MD_DIRS.iter().any(|d| w[1] == *d))
 }
 
-/// Markdown under `.claude/commands`, `skills` and `agents`. Symlinks are not followed.
-fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) {
+/// A script a skill can ask the agent to run.
+fn is_script(p: &Path) -> bool {
+    p.extension().is_some_and(|e| ["sh", "bash", "py", "js", "mjs", "cjs", "ts", "rb", "ps1"].iter().any(|x| e == *x))
+}
+
+/// Scripts, and with `md` also the markdown, under `.claude/commands`, `skills`, `agents` or next to a `SKILL.md`.
+/// Symlinks are not followed.
+fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
     let mut v: Vec<_> = fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     v.sort();
     for p in v {
-        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
-            walk_md(&p, out);
-        } else if p.extension().is_some_and(|e| e == "md") && small_file(&p) {
-            out.push(p);
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if m.is_dir() {
+            if !p.ends_with("node_modules") && !p.ends_with(".git") {
+                walk_skill(&p, md, out);
+            }
+        } else if md && p.extension().is_some_and(|e| e == "md") && small_file(&p) || is_script(&p) && m.is_file() {
+            out.push(p); // a script over the size cap is reported as not checked
         }
     }
 }
@@ -98,6 +125,9 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     };
     let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     v.sort();
+    if v.iter().any(|p| p.ends_with("SKILL.md")) {
+        walk_skill(dir, false, out);
+    }
     for p in v {
         let name = p.file_name().unwrap().to_string_lossy().to_string();
         let Ok(ft) = fs::symlink_metadata(&p).map(|m| m.file_type()) else { continue };
@@ -120,8 +150,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
                 for f in sub {
                     if small_file(&f) || unchecked_config(&f) {
                         out.push(f);
-                    } else if name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
-                        walk_md(&f, out);
+                    } else if (name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) || f.ends_with("skills")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
+                        walk_skill(&f, name == ".claude", out);
                     } else if (f.ends_with("rules") || f.ends_with(".continue/mcpServers")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
                         let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                         rs.sort();
@@ -182,6 +212,8 @@ pub fn targets(root: &Path) -> Vec<PathBuf> {
         files.push(root.to_path_buf());
     } else {
         walk(root, &mut files);
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|f| seen.insert(f.clone())); // a skill inside a skill
     }
     files
 }
@@ -200,7 +232,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         let r = rel(base, f);
         let name = f.file_name().unwrap().to_string_lossy().to_string();
         if !root.is_file() && !small_file(f) && !fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()) {
-            out.push(Finding { sev: Sev::Medium, file: r, line: 1, rule: "not-checked", msg: "agent config is a symlink or over 2 MB, so it was not checked".into(), fix: "open it (or the file it points to) by hand; in a repo you cloned, treat it as suspicious".into() });
+            out.push(Finding { sev: Sev::Medium, file: r, line: 1, rule: "not-checked", msg: "this file is a symlink or over 2 MB, so it was not checked".into(), fix: "open it (or the file it points to) by hand; in a repo you cloned, treat it as suspicious".into() });
             continue;
         }
         // lossy: one invalid byte must not make a file (and its secrets) invisible
@@ -218,11 +250,16 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         }
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         // image names and task arguments look like random strings, as examples in docs do
-        let docs = in_claude_md_dir(f) || has_tasks(f) || name.ends_with("devcontainer.json");
+        let docs = in_claude_md_dir(f) || is_script(f) || has_tasks(f) || name.ends_with("devcontainer.json");
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {
                 // skill docs are full of `API_KEY="your-key"` examples: only known key formats count there
                 if docs && (!strong || kind == "secret-named assignment") {
+                    continue;
+                }
+                // a script that looks for keys names the marker; a real key has its text on the next line
+                let next = || text.lines().nth(i + 1).is_some_and(|n| n.trim().len() >= 40 && n.trim().chars().all(|c| c.is_ascii_alphanumeric() || "+/=\\\"',".contains(c)));
+                if is_script(f) && kind == "private key block" && l.len() < 200 && !next() {
                     continue;
                 }
                 let (sev, rule, fix) = if env_ignored {
@@ -237,6 +274,9 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 };
                 out.push(Finding { sev, file: r.clone(), line: i + 1, rule, msg: format!("{kind} ({len} chars)"), fix: fix.into() });
             }
+        }
+        if is_script(f) {
+            check_skill_script(&r, &text, &mut out);
         }
         let is_toml = name == "config.toml";
         if name.ends_with(".json") || has_tasks(f) || is_toml {
@@ -254,7 +294,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                         let script = String::from_utf8_lossy(&bytes);
                         if script.lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)) {
                             out.push(Finding { sev: Sev::High, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
-                        } else if let Some((sev, h)) = script_hit(&script, w.ends_with(".sh") || script.starts_with("#!") && script.lines().next().is_some_and(|l| l.ends_with("sh"))) {
+                        } else if let Some((sev, h)) = script_hit(&script, is_shell(&w, &script)) {
                             let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
                             out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
                         }
