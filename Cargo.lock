@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agentaudit"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "postscan",
  "tempfile",
@@ -69,8 +69,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "postscan"
-version = "0.1.21"
-source = "git+https://github.com/abdelrahmanwesamgad/postscan?rev=79f480a1a4799bc51b7484585b7bb1663b4dacb0#79f480a1a4799bc51b7484585b7bb1663b4dacb0"
+version = "0.1.22"
+source = "git+https://github.com/abdelrahmanwesamgad/postscan?rev=c40a57e410e218abb8c2dd9ac430015f7f50b531#c40a57e410e218abb8c2dd9ac430015f7f50b531"
 
 [[package]]
 name = "r-efi"
