@@ -48,12 +48,15 @@ The job fails on any HIGH finding. It downloads the release binary and checks it
 | `.claude/commands`, `skills`, `agents` (`*.md`) | commands that run while the file loads and download code or send secrets, `permissionMode: bypassPermissions`, known key formats |
 | Codex `config.toml` | `sandbox_mode = "danger-full-access"`, settings that download and run code |
 | MCP configs (`.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`, `.cursor/*`, `.vscode/mcp.json`) | unpinned `npx`/`bunx`/`uvx`/`pnpm dlx`/`pipx run` packages, remote http servers without an auth header, plain `http://` to a remote host, servers that download and run code at start, filesystem roots of `/`, `~`, `$HOME`, `/Users/x` (also as a docker mount), literal secrets in `env`/`headers`/URL query |
+| `.vscode/tasks.json`, `devcontainer.json` | tasks that start when the folder is opened (HIGH when they download and run code, MEDIUM when their terminal is hidden, else LOW), an `initializeCommand` that downloads and runs code on your own machine |
+| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code |
+| Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.cursor/rules`, ...) | text you cannot see but a model reads: invisible Unicode, direction-changing characters |
 | `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
 
 HIGH means fix it now. A remote MCP server without an auth header is LOW (most sign in with OAuth). An `.env*` file missing from `.gitignore` is HIGH only when a secret is seen in it. Secret-named values in `.env.example`-style templates are MEDIUM; known key formats are HIGH anywhere.
 
 Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
-`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.aider*`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `devcontainer.json`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
 `.codex/`, `.gemini/`, `.windsurf/`, `.continue/`, `.roo/`, `.cline/`.
 
 ## Threat model
@@ -71,7 +74,7 @@ A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.jso
 - JSON may contain comments and trailing commas. A file that still cannot be parsed gives a MEDIUM "not parsed" finding and skips structural checks (the secret scan still runs). Codex `config.toml` is checked line by line, not parsed. Aider yml gets the secret scan only.
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
 - `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
-- Inside agent directories only top-level files, `rules/`, and the markdown in `.claude/commands`, `skills` and `agents` are read (no transcripts, plugin caches). Scripts that an MCP server or a skill runs are not opened; `.vscode/tasks.json` and dev containers are not checked. Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding; other skipped files are not mentioned. Invalid UTF-8 is read lossily.
+- Inside agent directories only top-level files, `rules/`, and the markdown in `.claude/commands`, `skills` and `agents` are read (no transcripts, plugin caches). Scripts that a skill runs are not opened. Dev container commands that run inside the container (`postCreateCommand` and others) and tasks in `.code-workspace` files are not checked. Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding; other skipped files are not mentioned. Invalid UTF-8 is read lossily.
 - Scanned files are treated as hostile: the `.gitignore` matcher is linear-time per pattern (at most 10,000 patterns), `\uXXXX` escapes are decoded, the last duplicate JSON key wins (as in `JSON.parse`), and control characters in printed findings are replaced with `?`. Not tested on Windows.
 - A literal secret in an ignored `.env` is reported LOW, not zero: any agent running there can read it.
 - Rule names and severities are my judgment, not a standard. Not independently validated against other tools.

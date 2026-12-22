@@ -1,5 +1,5 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
-use crate::checks::{check_json, check_text, hook_scripts, runs_remote};
+use crate::checks::{check_hidden_text, check_json, check_text, local_scripts, runs_remote};
 use crate::json;
 use crate::secrets::scan_line;
 use crate::{Finding, Sev};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "venv", ".venv"];
-const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml"];
+const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json"];
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 fn is_env(n: &str) -> bool {
@@ -88,7 +88,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
+        } else if (NAMES.contains(&name.as_str()) || (name == "tasks.json" && dir.ends_with(".vscode")) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -166,7 +166,8 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
-        let docs = in_claude_md_dir(f);
+        // image names and task arguments look like random strings, as examples in docs do
+        let docs = in_claude_md_dir(f) || name == "tasks.json" || name.ends_with("devcontainer.json");
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {
                 // skill docs are full of `API_KEY="your-key"` examples: only known key formats count there
@@ -191,19 +192,22 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 Ok(n) => {
                     check_json(&r, &n, &mut out);
                     let dir = f.parent().unwrap_or(base);
-                    let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().any(|a| d == *a)) { dir.parent().unwrap_or(base) } else { dir };
-                    for (line, w) in hook_scripts(&n) {
+                    let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else { dir };
+                    for (line, w, rule) in local_scripts(&r, &n) {
                         let p = project.join(&w);
                         let bad = small_file(&p) && fs::read(&p).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| !l.trim_start().starts_with(['#', '/']) && runs_remote(l)));
                         if bad {
-                            out.push(Finding { sev: Sev::High, file: r.clone(), line, rule: "hook-remote-exec", msg: format!("hook runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
+                            out.push(Finding { sev: Sev::High, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
                         }
                     }
                 }
                 Err((line, m)) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "parse", msg: format!("not parsed as JSON ({m}); structural checks skipped"), fix: "fix the syntax, then scan again".into() }),
             }
         }
-        if name == "config.toml" || (name.ends_with(".md") && docs) {
+        if [".md", ".mdc", "rules"].iter().any(|e| name.ends_with(e)) {
+            check_hidden_text(&r, &text, &mut out);
+        }
+        if name == "config.toml" || (name.ends_with(".md") && in_claude_md_dir(f)) {
             check_text(&r, &text, &mut out);
         }
         if is_repo && is_env(&name) && !is_env_template(&name) && !ignored(&pats, &r) {

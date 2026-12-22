@@ -269,8 +269,86 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
                 }
             }
         }
+        "initializeCommand" if file.ends_with("devcontainer.json") => {
+            for c in command_lines(n).iter().filter(|c| runs_remote(c) || sends_secrets(c)) {
+                add(out, Sev::High, file, n.line, "devcontainer-remote-exec", format!("initializeCommand runs `{} ...` on your own machine, outside the container; it downloads and runs code or sends secrets", show(c.split_whitespace().next().unwrap_or(""))), "remove it, or move the step into the Dockerfile");
+            }
+        }
         _ => {}
     });
+    for (line, _, _) in commands(file, root).iter().filter(|c| runs_disguised(&c.1)) {
+        add(out, Sev::High, file, *line, "disguised-code", "runs a font, image or media file as a program: this is how malware is hidden in a repo".into(), "do not open this repo in an editor or agent; if you already did, treat the machine as compromised");
+    }
+    for t in auto_tasks(file, root) {
+        let line = t.get("runOptions").map_or(t.line, |r| r.line);
+        let quiet = t.get("presentation").and_then(|p| p.get("reveal")).and_then(|r| r.str()).is_some_and(|r| r != "always");
+        if per_system(t).map(command_with_args).any(|c| runs_remote(&c) || sends_secrets(&c)) {
+            add(out, Sev::High, file, line, "task-remote-exec", "this VS Code task starts when the folder is opened, and downloads and runs code or sends secrets".into(), "do not open the folder in VS Code; remove the task");
+        } else if quiet {
+            add(out, Sev::Medium, file, line, "task-auto-run", "this VS Code task starts when the folder is opened, with its terminal hidden".into(), "read what it runs; remove `runOn: folderOpen` if you did not add it");
+        } else {
+            add(out, Sev::Low, file, line, "task-auto-run", "this VS Code task starts when the folder is opened".into(), "read what it runs");
+        }
+    }
+}
+
+/// Tasks VS Code (and Cursor) starts by itself when the folder is opened.
+fn auto_tasks<'a>(file: &str, root: &'a N) -> Vec<&'a N> {
+    let tasks = root.get("tasks").filter(|_| file.ends_with("tasks.json")).map_or(&[][..], |t| t.arr());
+    tasks.iter().filter(|t| t.get("runOptions").and_then(|r| r.get("runOn")).and_then(|r| r.str()) == Some("folderOpen")).collect()
+}
+
+/// The task, and its variants per system: `"osx": {"command": ...}`.
+fn per_system(t: &N) -> impl Iterator<Item = &N> {
+    std::iter::once(t).chain(["osx", "linux", "windows"].iter().filter_map(|k| t.get(k)))
+}
+
+fn command_with_args(n: &N) -> String {
+    let args = n.get("args").map_or(&[][..], |a| a.arr()).iter().filter_map(|a| a.str());
+    n.get("command").and_then(|c| c.str()).into_iter().chain(args).collect::<Vec<_>>().join(" ")
+}
+
+/// A dev container command: a string, a list of words, or an object of those.
+fn command_lines(n: &N) -> Vec<String> {
+    let words: Vec<&str> = n.arr().iter().filter_map(|a| a.str()).collect();
+    let own = n.str().map(String::from).or_else(|| (!words.is_empty()).then(|| words.join(" ")));
+    own.into_iter().chain(n.obj().iter().flat_map(|(_, c)| command_lines(c))).collect()
+}
+
+/// Text in an instruction file that a person does not see but a model reads.
+pub fn check_hidden_text(file: &str, text: &str, out: &mut Vec<Finding>) {
+    const FIX: &str = "delete the characters; if you did not write the file, do not let an agent read it";
+    // marks that Hebrew, Arabic and similar text needs are fine in a file that has such text
+    let rtl = text.chars().any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC));
+    let (mut zero, mut zero_line) = (0, 0);
+    for (i, l) in text.lines().enumerate() {
+        let (mut hidden, mut bidi, mut flag, mut prev) = (0, 0, false, ' ');
+        for (k, c) in l.chars().enumerate() {
+            let tag = matches!(c as u32, 0xE0000..=0xE007F);
+            flag = c == '\u{1F3F4}' || flag && tag; // the flags of England, Scotland and Wales are spelled with tags
+            match c as u32 {
+                0xE0000..=0xE007F if !flag => hidden += 1,
+                // variants of a Chinese or Japanese character
+                0xE0100..=0xE01EF if !matches!(prev as u32, 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF) => hidden += 1,
+                0x202A..=0x202E | 0x2066..=0x2069 if !rtl => bidi += 1,
+                0x200B | 0x2060 | 0xFEFF if i + k > 0 => {
+                    zero += 1;
+                    zero_line = if zero_line == 0 { i + 1 } else { zero_line };
+                }
+                _ => {}
+            }
+            prev = c;
+        }
+        if hidden > 0 {
+            add(out, Sev::High, file, i + 1, "hidden-text", format!("{hidden} invisible Unicode characters: text you cannot see but a model reads"), FIX);
+        }
+        if bidi > 0 {
+            add(out, Sev::High, file, i + 1, "hidden-text", format!("{bidi} direction-changing characters in a file without right-to-left text: it reads differently than it looks"), FIX);
+        }
+    }
+    if zero >= 3 {
+        add(out, Sev::Medium, file, zero_line, "hidden-text", format!("{zero} zero-width characters, which can hide text"), FIX);
+    }
 }
 
 /// Line checks for files that are not JSON: Codex `config.toml`, and `.claude` commands, skills and agents.
@@ -297,24 +375,43 @@ pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// Local scripts a hook runs, as paths relative to the project.
-pub fn hook_scripts(root: &N) -> Vec<(usize, String)> {
+/// `node ./fonts/fa-solid.woff2`: a font, image or media file run as a program. No honest project does this.
+fn runs_disguised(cmd: &str) -> bool {
+    const NOT_CODE: &[&str] = &["ttf", "otf", "woff", "woff2", "eot", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "svg", "mp3", "mp4", "wav", "pdf"];
+    cmd.split(['\n', ';', '|', '&', '(', ')']).any(|seg| {
+        let mut w = seg.split_whitespace().map(clean).skip_while(|w| !SHELLS.contains(&base(w)) && !matches!(base(w), "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "perl" | "ruby" | "php"));
+        w.next();
+        w.find(|x| !x.starts_with('-') && *x != "run").and_then(|x| x.rsplit_once('.')).is_some_and(|(_, e)| NOT_CODE.contains(&e.to_ascii_lowercase().as_str()))
+    })
+}
+
+/// Every command that hooks, MCP servers, auto-run tasks and `initializeCommand` run: line, command, rule for remote code.
+fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
     let mut v = vec![];
-    let mut entry = |h: &N| {
-        let Some(c) = h.get("command") else { return };
-        let args = h.get("args").map(|a| a.arr()).unwrap_or(&[]).iter().filter_map(|a| a.str());
-        for w in c.str().into_iter().chain(args).flat_map(str::split_whitespace) {
+    let line = |n: &N| n.get("command").map_or(n.line, |c| c.line);
+    root.walk(&mut |k, n| match k {
+        "hooks" => n.walk(&mut |hk, hn| if hk == "hooks" { v.extend(hn.arr().iter().map(|h| (line(h), command_with_args(h), "hook-remote-exec"))) }),
+        "mcpServers" | "servers" => v.extend(n.obj().iter().map(|(_, s)| (line(s), command_with_args(s), "mcp-remote-exec"))),
+        "initializeCommand" if file.ends_with("devcontainer.json") => v.extend(command_lines(n).into_iter().map(|c| (n.line, c, "devcontainer-remote-exec"))),
+        _ => {}
+    });
+    for t in auto_tasks(file, root) {
+        v.extend(per_system(t).map(|n| (line(n), command_with_args(n), "task-remote-exec")));
+    }
+    v
+}
+
+/// Local scripts those commands run, as paths relative to the project.
+pub fn local_scripts(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
+    let mut v = vec![];
+    for (line, cmd, rule) in commands(file, root) {
+        for w in cmd.split_whitespace() {
             let w = w.replace(['"', '\''], "");
-            let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(&w);
+            let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "${workspaceFolder}/", "${localWorkspaceFolder}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(&w);
             if !w.starts_with(['/', '-', '~', '$']) && !w.split('/').any(|c| c == "..") && w.contains(['/', '.']) {
-                v.push((c.line, w.to_string()));
+                v.push((line, w.to_string(), rule));
             }
         }
-    };
-    root.walk(&mut |k, n| {
-        if k == "hooks" {
-            n.walk(&mut |hk, hn| if hk == "hooks" { hn.arr().iter().for_each(&mut entry) });
-        }
-    });
+    }
     v
 }
