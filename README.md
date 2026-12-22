@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: abdelrahmanwesamgad/agentaudit@dcd202baff69fc86a794038bd149c602979dbb20 # v0.1.13
+      - uses: abdelrahmanwesamgad/agentaudit@3a81a1e7ea69434b39b405b6aa3bb469b3b7aee2 # v0.1.15
 ```
 
 The job fails on any HIGH finding. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
@@ -98,7 +98,7 @@ HIGH means fix it now. A remote MCP server without an auth header is LOW (most s
 
 Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
 `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, `.github/hooks/*.json`, `.github/copilot/*.json`, `.grok/hooks/*.json`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
-`.codex/`, `.gemini/`, `.windsurf/`, `.continue/`, `.roo/`, `.cline/`.
+`.codex/`, `.gemini/`, `.windsurf/`, `.continue/` (+ `mcpServers/`), `.roo/`, `.cline/`, `.zed/`. YAML files in `.continue/` get the secret and download-and-run checks only.
 
 ## Threat model
 

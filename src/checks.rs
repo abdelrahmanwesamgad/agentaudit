@@ -354,7 +354,7 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
                 add(out, Sev::High, file, n.line, "setting-remote-exec", "`notify` downloads and runs code or sends secrets".into(), "remove it");
             }
         }
-        "mcpServers" | "mcp_servers" | "servers" => {
+        "mcpServers" | "mcp_servers" | "context_servers" | "servers" => {
             for (name, s) in n.obj() {
                 if s.get("command").is_some() || s.get("url").is_some() {
                     check_server(file, name, s, out);
@@ -452,14 +452,15 @@ pub fn check_hidden_text(file: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// Line checks for files that are not JSON: Codex `config.toml` (also if it does not parse), and `.claude` commands, skills and agents.
+/// Line checks for files that are not JSON: Codex `config.toml` (also if it does not parse), Continue's YAML, and `.claude` commands, skills and agents.
 pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
-    let toml = file.ends_with(".toml");
+    // settings, not instructions
+    let settings = [".toml", ".yaml", ".yml"].iter().any(|e| file.ends_with(e));
     let mut fence = false; // inside a ```! block, whose lines run before the agent reads the file
     for (i, l) in text.lines().enumerate() {
         let t = l.trim();
         let squeezed: String = t.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect();
-        if toml && !t.starts_with('#') {
+        if settings && !t.starts_with('#') {
             if squeezed.starts_with("sandbox_mode=danger-full-access") {
                 add(out, Sev::High, file, i + 1, "sandbox-off", "sandbox_mode is danger-full-access: commands run with your full rights".into(), "use \"workspace-write\"");
             }
@@ -468,11 +469,11 @@ pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
             if !seen && runs_remote(&t.replace(['"', ',', '[', ']'], " ")) {
                 add(out, Sev::High, file, i + 1, "setting-remote-exec", "this setting downloads code and runs it".into(), "remove it");
             }
-        } else if !toml && squeezed == "permissionMode:bypassPermissions" {
+        } else if !settings && squeezed == "permissionMode:bypassPermissions" {
             add(out, Sev::Medium, file, i + 1, "prompts-disabled", "this agent asks for bypassPermissions: no permission prompts when the session allows it".into(), "remove the permissionMode line");
-        } else if !toml && t.starts_with("```") {
+        } else if !settings && t.starts_with("```") {
             fence = !fence && t.starts_with("```!");
-        } else if !toml && t.split("!`").skip(1).filter_map(|c| c.split('`').next()).chain(fence.then_some(t)).chain(t.trim_start_matches("- ").strip_prefix("command:")).any(|c| runs_remote(c) || sends_secrets(c)) {
+        } else if !settings && t.split("!`").skip(1).filter_map(|c| c.split('`').next()).chain(fence.then_some(t)).chain(t.trim_start_matches("- ").strip_prefix("command:")).any(|c| runs_remote(c) || sends_secrets(c)) {
             add(out, Sev::High, file, i + 1, "md-remote-exec", "loading this file runs a command that downloads and runs code or sends secrets".into(), "remove that command");
         }
     }
@@ -530,7 +531,7 @@ fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
     let line = |n: &N| n.get("command").map_or(n.line, |c| c.line);
     root.walk(&mut |k, n| match k {
         "hooks" => v.extend(hook_commands(n).into_iter().map(|(c, cmd)| (c.line, cmd, "hook-remote-exec"))),
-        "mcpServers" | "mcp_servers" | "servers" => v.extend(n.obj().iter().map(|(_, s)| (line(s), command_with_args(s), "mcp-remote-exec"))),
+        "mcpServers" | "mcp_servers" | "context_servers" | "servers" => v.extend(n.obj().iter().map(|(_, s)| (line(s), command_with_args(s), "mcp-remote-exec"))),
         "initializeCommand" if file.ends_with("devcontainer.json") => v.extend(command_lines(n).into_iter().map(|c| (n.line, c, "devcontainer-remote-exec"))),
         _ => {}
     });

@@ -52,6 +52,12 @@ fn is_tok(c: char) -> bool {
 }
 
 pub fn is_placeholder(v: &str) -> bool {
+    // `YOUR_API_KEY_HERE`, `OPENAI_API_KEY` (a variable's name), `your-key-here`
+    let name = v.contains('_') && v.bytes().all(|c| c.is_ascii_uppercase() || c == b'_');
+    let yours = v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("your_") || p.eq_ignore_ascii_case("your-"));
+    if name || yours {
+        return true;
+    }
     v.starts_with("${") || v.starts_with("{{") || v.starts_with('<') || v.starts_with("$(") || v.starts_with('$') || v.contains("REDACTED")
 }
 

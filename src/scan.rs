@@ -6,7 +6,7 @@ use crate::{Finding, Sev};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline"];
+const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline", ".zed"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "venv", ".venv"];
 const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -98,7 +98,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
                         out.push(f);
                     } else if name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
                         walk_md(&f, out);
-                    } else if f.ends_with("rules") && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
+                    } else if (f.ends_with("rules") || f.ends_with(".continue/mcpServers")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
                         let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                         rs.sort();
                         out.extend(rs.into_iter().filter(|r| small_file(r)));
@@ -235,7 +235,8 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         if [".md", ".mdc", "rules"].iter().any(|e| name.ends_with(e)) {
             check_hidden_text(&r, &text, &mut out);
         }
-        if is_toml || (name.ends_with(".md") && in_claude_md_dir(f)) {
+        let is_yaml = (name.ends_with(".yaml") || name.ends_with(".yml")) && f.iter().any(|c| c == ".continue");
+        if is_toml || is_yaml || (name.ends_with(".md") && in_claude_md_dir(f)) {
             check_text(&r, &text, &mut out);
         }
         if is_repo && is_env(&name) && !is_env_template(&name) && !ignored(&pats, &r) {
