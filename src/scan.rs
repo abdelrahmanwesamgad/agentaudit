@@ -38,7 +38,7 @@ fn has_tasks(p: &Path) -> bool {
 /// The worst thing postscan finds in a script. Hooks that guard `~/.ssh` name it too, next to words like `curl`, so a
 /// login file counts as HIGH only on a line that opens it or builds its path; elsewhere it is MEDIUM.
 /// So is sending the machine name: "Claude finished on my-laptop" notifications do that.
-fn script_hit(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hit)> {
+pub fn script_hit(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hit)> {
     let only = |keep: &dyn Fn(&str) -> bool| script.lines().map(|l| if keep(l) { l } else { "" }).collect::<Vec<_>>().join("\n");
     let hits = |t: &str| postscan::rules::check_script_text(t).into_iter().chain(shell.then(|| postscan::rules::check_shell(t)).into_iter().flatten()).filter(|h| SCRIPT_RULES.contains(&h.rule)).collect::<Vec<_>>();
     let code = only(&|l| !l.trim_start().starts_with(['#', '*']) && !l.trim_start().starts_with("//"));

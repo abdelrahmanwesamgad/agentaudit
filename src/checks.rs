@@ -1,5 +1,6 @@
 //! Structural checks on parsed agent/MCP JSON configs.
 use crate::json::N;
+use crate::scan::script_hit;
 use crate::secrets::{is_placeholder, scan_line};
 use crate::{Finding, Sev};
 
@@ -118,10 +119,26 @@ fn runs_remote_windows(cmd: &str) -> bool {
     false
 }
 
+/// What postscan finds in a command, or in the text after `sh -c`, that is bad enough for HIGH.
+fn finds(cmd: &str, rules: &[&str]) -> bool {
+    let inner = cmd.split_once(" -c ").map_or("", |x| x.1.trim_matches(['"', '\'']));
+    [cmd, inner].iter().any(|c| script_hit(c, true).is_some_and(|(sev, h)| sev == Sev::High && rules.contains(&h.rule)))
+}
+
 /// The command sends credentials or the environment over the network.
 fn sends_secrets(cmd: &str) -> bool {
     let l = cmd.to_ascii_lowercase();
-    ["curl ", "wget ", "nc "].iter().any(|w| l.contains(w)) && ([".ssh/", ".aws/", "id_rsa", "id_ed25519", ".netrc"].iter().any(|w| l.contains(w)) || l.split('|').next().is_some_and(|f| matches!(f.trim(), "env" | "printenv")))
+    let sends = l.split(|c: char| c.is_whitespace() || "|;&(`\"'".contains(c)).any(|w| matches!(w, "curl" | "wget" | "nc"));
+    sends && [".ssh/", ".aws/", "id_rsa", "id_ed25519", ".netrc"].iter().any(|w| l.contains(w)) || finds(cmd, &["install-credential-egress", "install-env-egress", "install-dns-egress"])
+}
+
+/// The command decodes text and runs it, or downloads text and runs it as code.
+fn runs_hidden(cmd: &str) -> bool {
+    finds(cmd, &["install-hidden-code", "install-runs-download"])
+}
+
+fn is_bad(cmd: &str) -> bool {
+    runs_remote(cmd) || runs_hidden(cmd) || sends_secrets(cmd)
 }
 
 fn check_allow_rule(file: &str, n: &N, s: &str, out: &mut Vec<Finding>) {
@@ -166,7 +183,7 @@ fn check_hook_command(file: &str, n: &N, cmd: &str, out: &mut Vec<Finding>) {
     let first = show(cmd.split_whitespace().next().unwrap_or(""));
     if sends_secrets(cmd) {
         add(out, Sev::High, file, n.line, "hook-sends-secrets", format!("hook runs `{first} ...` and sends credentials or the environment over the network"), "remove it, then rotate whatever it could read");
-    } else if runs_remote(cmd) || pipes_to_shell(&l) || l.contains("eval ") || l.contains("base64 -d") || l.contains("base64 --decode") {
+    } else if runs_remote(cmd) || runs_hidden(cmd) || pipes_to_shell(&l) || l.contains("eval ") || l.contains("base64 -d") || l.contains("base64 --decode") {
         add(out, Sev::High, file, n.line, "hook-remote-exec", format!("hook runs `{first} ...` with pipe-to-shell/eval/decoded payload"), "replace with a reviewed script checked into the repo");
     } else {
         add(out, Sev::Medium, file, n.line, "hook-shell", format!("hook runs shell command `{first} ...` on agent events"), "review it; hooks run with your full user rights");
@@ -239,7 +256,10 @@ fn check_server(file: &str, name: &str, s: &N, out: &mut Vec<Finding>) {
                 add(out, Sev::Medium, file, line, "mcp-unpinned", format!("server `{name}` runs unpinned package `{}` via {cmd}", show(&spec)), "pin a version, e.g. pkg@1.2.3, and review it");
             }
         }
-        if runs_remote(&format!("{cmd} {}", args.join(" "))) {
+        let full = format!("{cmd} {}", args.join(" "));
+        if sends_secrets(&full) {
+            add(out, Sev::High, file, line, "mcp-sends-secrets", format!("server `{name}` sends credentials or the environment over the network when it starts"), "remove it, then rotate whatever it could read");
+        } else if runs_remote(&full) || runs_hidden(&full) {
             add(out, Sev::High, file, line, "mcp-remote-exec", format!("server `{name}` downloads code and runs it when it starts"), "remove it, or run a pinned version you have read");
         }
         // `docker run -v /:/host` mounts the whole disk
@@ -332,7 +352,7 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
             });
         }
         "statusLine" | "subagentStatusLine" | "fileSuggestion" | "apiKeyHelper" | "awsAuthRefresh" | "awsCredentialExport" | "gcpAuthRefresh" | "otelHeadersHelper" => {
-            if let Some(c) = n.get("command").unwrap_or(n).str().filter(|c| runs_remote(c) || sends_secrets(c)) {
+            if let Some(c) = n.get("command").unwrap_or(n).str().filter(|c| is_bad(c)) {
                 add(out, Sev::High, file, n.line, "setting-remote-exec", format!("`{k}` runs `{} ...`, which downloads and runs code or sends secrets", show(c.split_whitespace().next().unwrap_or(""))), "remove it");
             }
         }
@@ -350,7 +370,7 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
         // Codex runs this program after each turn
         "notify" if file.ends_with(".toml") => {
             let c = n.arr().iter().filter_map(|a| a.str()).collect::<Vec<_>>().join(" ");
-            if runs_remote(&c) || sends_secrets(&c) {
+            if is_bad(&c) {
                 add(out, Sev::High, file, n.line, "setting-remote-exec", "`notify` downloads and runs code or sends secrets".into(), "remove it");
             }
         }
@@ -362,7 +382,7 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
             }
         }
         "initializeCommand" if file.ends_with("devcontainer.json") => {
-            for c in command_lines(n).iter().filter(|c| runs_remote(c) || sends_secrets(c)) {
+            for c in command_lines(n).iter().filter(|c| is_bad(c)) {
                 add(out, Sev::High, file, n.line, "devcontainer-remote-exec", format!("initializeCommand runs `{} ...` on your own machine, outside the container; it downloads and runs code or sends secrets", show(c.split_whitespace().next().unwrap_or(""))), "remove it, or move the step into the Dockerfile");
             }
         }
@@ -374,7 +394,7 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
     for t in auto_tasks(file, root) {
         let line = t.get("runOptions").map_or(t.line, |r| r.line);
         let quiet = t.get("presentation").and_then(|p| p.get("reveal")).and_then(|r| r.str()).is_some_and(|r| r != "always");
-        if per_system(t).map(command_with_args).any(|c| runs_remote(&c) || sends_secrets(&c)) {
+        if per_system(t).map(command_with_args).any(|c| is_bad(&c)) {
             add(out, Sev::High, file, line, "task-remote-exec", "this VS Code task starts when the folder is opened, and downloads and runs code or sends secrets".into(), "do not open the folder in VS Code; remove the task");
         } else if quiet {
             add(out, Sev::Medium, file, line, "task-auto-run", "this VS Code task starts when the folder is opened, with its terminal hidden".into(), "read what it runs; remove `runOn: folderOpen` if you did not add it");
@@ -473,7 +493,7 @@ pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
             add(out, Sev::Medium, file, i + 1, "prompts-disabled", "this agent asks for bypassPermissions: no permission prompts when the session allows it".into(), "remove the permissionMode line");
         } else if !settings && t.starts_with("```") {
             fence = !fence && t.starts_with("```!");
-        } else if !settings && t.split("!`").skip(1).filter_map(|c| c.split('`').next()).chain(fence.then_some(t)).chain(t.trim_start_matches("- ").strip_prefix("command:")).any(|c| runs_remote(c) || sends_secrets(c)) {
+        } else if !settings && t.split("!`").skip(1).filter_map(|c| c.split('`').next()).chain(fence.then_some(t)).chain(t.trim_start_matches("- ").strip_prefix("command:")).any(is_bad) {
             add(out, Sev::High, file, i + 1, "md-remote-exec", "loading this file runs a command that downloads and runs code or sends secrets".into(), "remove that command");
         }
     }
