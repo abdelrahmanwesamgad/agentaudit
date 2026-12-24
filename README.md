@@ -10,7 +10,7 @@ It also audits your own setup: exposed keys, permission rules that allow everyth
 
 - Never runs anything, never opens a network connection, never prints a secret's value.
 - Rust with no third-party dependencies. macOS, Linux and Windows.
-- `--json` for scripts. Exit code 1 on any HIGH finding, 2 on wrong usage.
+- `--json` for scripts. Exit code 1 on any HIGH finding, 2 when nothing was scanned (wrong usage, a URL, a path it cannot open).
 
 ## Install
 

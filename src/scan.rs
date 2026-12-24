@@ -202,6 +202,34 @@ fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Top-level files only (+ cursor rules); skips transcripts, plugin caches, etc.
+fn walk_agent(p: &Path, name: &str, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(p) else {
+        out.push(p.to_path_buf());
+        return;
+    };
+    let mut sub: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    sub.sort();
+    for f in sub {
+        if small_file(&f) || unchecked_config(&f) {
+            out.push(f);
+        } else if (name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) || f.ends_with("skills")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
+            walk_skill(&f, name == ".claude", out);
+        } else if (f.ends_with("rules") || f.ends_with(".continue/mcpServers")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
+            let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            rs.sort();
+            out.extend(rs.into_iter().filter(|r| small_file(r)));
+        }
+    }
+}
+
+/// `scan .claude`, or `scan` run inside it: the full path and name of a folder whose files are only known by where they are.
+fn config_dir(root: &Path) -> Option<(PathBuf, String)> {
+    let full = root.canonicalize().ok().filter(|p| p.is_dir())?;
+    let name = full.file_name()?.to_str()?.to_string();
+    (AGENT_DIRS.contains(&name.as_str()) || name == ".vscode").then_some((full, name))
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else {
         out.push(dir.to_path_buf()); // `scan` reports it as not checked
@@ -224,24 +252,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if ft.is_dir() {
             if AGENT_DIRS.contains(&name.as_str()) {
-                // top-level files only (+ cursor rules); skips transcripts, plugin caches, etc.
-                let Ok(rd) = fs::read_dir(&p) else {
-                    out.push(p);
-                    continue;
-                };
-                let mut sub: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-                sub.sort();
-                for f in sub {
-                    if small_file(&f) || unchecked_config(&f) {
-                        out.push(f);
-                    } else if (name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) || f.ends_with("skills")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
-                        walk_skill(&f, name == ".claude", out);
-                    } else if (f.ends_with("rules") || f.ends_with(".continue/mcpServers")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
-                        let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-                        rs.sort();
-                        out.extend(rs.into_iter().filter(|r| small_file(r)));
-                    }
-                }
+                walk_agent(&p, &name, out);
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
@@ -295,7 +306,15 @@ pub fn targets(root: &Path) -> Vec<PathBuf> {
     if root.is_file() {
         files.push(root.to_path_buf());
     } else {
-        walk(root, &mut files);
+        match config_dir(root) {
+            Some((full, name)) => {
+                walk(&full, &mut files);
+                if name != ".vscode" {
+                    walk_agent(&full, &name, &mut files);
+                }
+            }
+            None => walk(root, &mut files),
+        }
         let mut seen = std::collections::HashSet::new();
         files.retain(|f| seen.insert(f.clone())); // a skill inside a skill
     }
@@ -304,7 +323,13 @@ pub fn targets(root: &Path) -> Vec<PathBuf> {
 
 pub fn scan(root: &Path) -> Vec<Finding> {
     let files = targets(root);
-    let base = if root.is_file() { root.parent().unwrap_or(root) } else { root };
+    let config = config_dir(root);
+    // names are relative to the project, so `.claude/settings.json` keeps the folder that gives it its meaning
+    let base = match &config {
+        Some((full, _)) => full.parent().unwrap_or(full),
+        None if root.is_file() => root.parent().unwrap_or(root),
+        None => root,
+    };
     let gi_path = base.join(".gitignore");
     let is_repo = base.join(".git").exists() || gi_path.exists();
     let pats: Vec<String> = if small_file(&gi_path) { fs::read_to_string(&gi_path).ok() } else { None }

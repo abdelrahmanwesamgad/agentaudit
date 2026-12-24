@@ -1,5 +1,6 @@
 use agentaudit::{scan::scan, Finding, Sev};
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 
 // std's print macros panic when the reader is gone (`| head`); losing the rest of the text is fine, crashing is not.
@@ -48,22 +49,75 @@ fn print_table(fs: &[Finding]) {
     println!("\n{} high, {} medium, {} low", c(Sev::High), c(Sev::Medium), c(Sev::Low));
 }
 
+const USAGE: &str = "usage: agentaudit scan [FOLDER] [--json]
+       agentaudit --version
+
+Checks a folder on your computer (default: the current one) for risky AI agent and editor config.
+Read-only. Exit code: 0 no HIGH finding, 1 HIGH finding, 2 nothing was scanned (wrong usage or unreadable path).";
+
+/// Stop with exit 2: nothing was scanned.
+fn fail(msg: &str) -> ! {
+    eprintln!("agentaudit: {msg}");
+    exit(2);
+}
+
+/// `https://github.com/o/r`, `git@host:o/r` or `github.com/o/r`: people paste these instead of cloning first.
+fn looks_like_url(s: &str) -> bool {
+    s.contains("://") || s.starts_with("git@") || ["github.com/", "gitlab.com/", "bitbucket.org/", "www."].iter().any(|h| s.starts_with(h))
+}
+
+fn url_help(url: &str) -> ! {
+    let url = clean(url);
+    let full = if url.contains("://") || url.starts_with("git@") { url } else { format!("https://{url}") };
+    eprintln!("agentaudit reads a folder on your computer; clone the repo first: git clone {full}\nthen: agentaudit scan <the cloned folder>");
+    exit(2);
+}
+
+/// Refuse a path that would otherwise end in a clean-looking result without anything being read.
+fn check_path(path: &Path) {
+    let shown = clean(&path.to_string_lossy());
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound && path.symlink_metadata().is_err() => {
+            if looks_like_url(&shown) {
+                url_help(&shown);
+            }
+            fail(&format!("no such path: {shown}"));
+        }
+        Err(e) => fail(&format!("cannot open {shown}: {e}")),
+    };
+    let opened = if meta.is_dir() { std::fs::read_dir(path).map(drop) } else if meta.is_file() { std::fs::File::open(path).map(drop) } else { fail(&format!("{shown} is not a file or a folder")) };
+    if let Err(e) = opened {
+        fail(&format!("cannot open {shown}: {e}; check its permissions"));
+    }
+    if let Some(project) = path.canonicalize().ok().as_deref().and_then(|p| p.ancestors().find(|a| a.ends_with(".git"))).and_then(Path::parent) {
+        fail(&format!("{shown} is inside .git, which holds no project files; run: agentaudit scan \"{}\"", clean(&project.to_string_lossy())));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    if rest.first().is_some_and(|a| *a == "help") || rest.iter().any(|a| *a == "--help" || *a == "-h") {
+        println!("{USAGE}");
+        return;
+    }
+    if rest.first().is_some_and(|a| ["--version", "-V", "version"].contains(&a.as_str())) {
+        println!("agentaudit {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // a second folder or a mistyped option must not be dropped: the result would look clean for something never scanned
-    if let Some(x) = rest.iter().skip(1).find(|a| a.starts_with('-')).or(rest.get(2)) {
-        eprintln!("agentaudit: unexpected argument {} (one path per run)", clean(x));
-        exit(2);
+    if let Some(x) = rest.iter().find(|a| a.starts_with('-')) {
+        fail(&format!("unknown option {} (the options are --json, --help, --version)", clean(x)));
     }
     match rest.first().map(|s| s.as_str()) {
         Some("scan") => {
-            let path = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("."));
-            if !path.exists() {
-                eprintln!("agentaudit: no such path: {}", path.display());
-                exit(2);
+            if let Some(x) = rest.get(2) {
+                fail(&format!("unexpected argument {}: one folder per run (put a name with spaces in quotes)", clean(x)));
             }
+            let path = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("."));
+            check_path(&path);
             let fs = scan(&path);
             if json { print_json(&fs) } else { print_table(&fs) }
             match agentaudit::scan::targets(&path).len() {
@@ -72,9 +126,14 @@ fn main() {
             }
             exit(if fs.iter().any(|f| f.sev == Sev::High) { 1 } else { 0 });
         }
-        Some("--version") => println!("agentaudit {}", env!("CARGO_PKG_VERSION")),
-        _ => {
-            eprintln!("usage: agentaudit scan [PATH] [--json]\nread-only; exit 1 if any HIGH finding, 2 on usage error");
+        Some(x) if looks_like_url(x) => url_help(x),
+        Some(x) => {
+            let x = clean(x);
+            let hint = if Path::new(&x).exists() { format!("agentaudit scan \"{x}\"") } else { "agentaudit scan <folder>".into() };
+            fail(&format!("unknown command {x}; to check a folder run: {hint}\n\n{USAGE}"));
+        }
+        None => {
+            eprintln!("{USAGE}");
             exit(2);
         }
     }
