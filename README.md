@@ -135,4 +135,8 @@ No other finding changed or disappeared.
     ./target/release/agentaudit scan tests/fixtures/demo   # exit 1, fake secrets only
     ./target/release/agentaudit scan tests/fixtures/clean  # exit 0
 
-All secrets in `tests/fixtures` are fake (`sk-fake-DEMO-...`). License: MIT.
+All secrets in `tests/fixtures` are fake (`sk-fake-DEMO-...`).
+
+## License
+
+agentaudit is free to use, change and share, but not to sell. The code is public. The exact terms are the MIT License plus the Commons Clause, in [LICENSE](LICENSE). Versions up to commit b7c0fb2 (release v0.1.26) were under the plain MIT License and stay that way.
