@@ -2,19 +2,9 @@
 
 **Check a repo before you open it in VS Code, Cursor or an AI coding agent.** A cloned repo can bring its own auto-run tasks, hooks, MCP servers and agent permissions. agentaudit reads those files and tells you what they would do, without running anything.
 
-```console
-$ git clone https://github.com/someone/cloned-repo
-$ agentaudit scan cloned-repo
-SEV     LOCATION              RULE                    FINDING
-HIGH    .vscode/tasks.json:6  disguised-code          runs a font, image or media file as a program: this is how malware is hidden in a repo
-                                                      fix: do not open this repo in an editor or agent; if you already did, treat the machine as compromised
-MEDIUM  .vscode/tasks.json:8  task-auto-run           this VS Code task starts when the folder is opened, with its terminal hidden
-                                                      fix: read what it runs; remove `runOn: folderOpen` if you did not add it
+![Terminal: agentaudit scans a cloned repo and reports one HIGH finding, a VS Code task that runs a font file as a program, and one MEDIUM finding, a task that starts when the folder is opened with its terminal hidden](docs/demo.svg)
 
-1 high, 1 medium, 0 low
-```
-
-This one is real: a file named like a font that is really a script, started by a hidden VS Code task when you open the folder and trust it. In a sample of 287 public GitHub repos that have a task set to run on folder open (2026-12-22), 51 were set up to do this.
+The trick is real: a file named like a font that is really a script, started by a hidden VS Code task when you open the folder and trust it. In a sample of 287 public GitHub repos that have a task set to run on folder open (2026-12-22), 51 were set up to do this ([the research](https://github.com/abdelrahmanwesamgad/fake-font-tasks)).
 
 It also audits your own setup: exposed keys, permission rules that allow everything, unpinned MCP servers.
 

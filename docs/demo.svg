@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 836 368" width="836" height="368" role="img" aria-label="agentaudit scans a freshly cloned repository and warns that a VS Code task would run a script disguised as a font">
+<style>text{font:15px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace}@keyframes s1{0%,1.54%{opacity:0}1.94%,100%{opacity:1}}.s1{animation:s1 13s infinite}@keyframes c2{0%,3.85%{transform:translateX(0);opacity:1;animation-timing-function:steps(48,end)}16.92%{transform:translateX(437px);opacity:1}16.93%,100%{transform:translateX(437px);opacity:0}}.c2{opacity:0;animation:c2 13s infinite}@keyframes s3{0%,20.00%{opacity:0}20.40%,100%{opacity:1}}.s3{animation:s3 13s infinite}@keyframes c4{0%,22.31%{transform:translateX(0);opacity:1;animation-timing-function:steps(27,end)}31.54%{transform:translateX(248px);opacity:1}31.55%,100%{transform:translateX(248px);opacity:0}}.c4{opacity:0;animation:c4 13s infinite}@keyframes s5{0%,34.62%{opacity:0}35.02%,100%{opacity:1}}.s5{animation:s5 13s infinite}@keyframes s6{0%,43.08%{opacity:0}43.48%,100%{opacity:1}}.s6{animation:s6 13s infinite}@keyframes s7{0%,50.00%{opacity:0}50.40%,100%{opacity:1}}.s7{animation:s7 13s infinite}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<rect width="836" height="368" rx="12" fill="#0d1420"/><circle cx="26" cy="24" r="6" fill="#3a4657"/><circle cx="46" cy="24" r="6" fill="#3a4657"/><circle cx="66" cy="24" r="6" fill="#3a4657"/>
+<text y="78" class="s1" xml:space="preserve"><tspan x="28.0" fill="#8b98a9">$</tspan><tspan x="46.1" fill="#e6edf3">git clone https://github.com/someone/cloned-repo</tspan></text>
+<rect class="c2" x="45.1" y="61" width="437" height="22" fill="#0d1420"/>
+<text y="101" class="s3" xml:space="preserve"><tspan x="28.0" fill="#8b98a9">$</tspan><tspan x="46.1" fill="#e6edf3">agentaudit scan cloned-repo</tspan></text>
+<rect class="c4" x="45.1" y="84" width="248" height="22" fill="#0d1420"/>
+<text y="134" class="s5" xml:space="preserve"><tspan x="28.0" fill="#ff8a80" font-weight="700">HIGH</tspan><tspan x="100.2" fill="#e6edf3">.vscode/tasks.json:6</tspan><tspan x="298.9" fill="#7cc4ff">disguised-code</tspan></text>
+<text y="157" class="s5" xml:space="preserve"><tspan x="100.2" fill="#e6edf3">runs a font, image or media file as a program:</tspan></text>
+<text y="180" class="s5" xml:space="preserve"><tspan x="100.2" fill="#e6edf3">this is how malware is hidden in a repo</tspan></text>
+<text y="203" class="s5" xml:space="preserve"><tspan x="100.2" fill="#8b98a9">fix: do not open this repo in an editor or agent; if you already did,</tspan></text>
+<text y="226" class="s5" xml:space="preserve"><tspan x="100.2" fill="#8b98a9">treat the machine as compromised</tspan></text>
+<text y="259" class="s6" xml:space="preserve"><tspan x="28.0" fill="#f2c14e" font-weight="700">MEDIUM</tspan><tspan x="100.2" fill="#e6edf3">.vscode/tasks.json:8</tspan><tspan x="298.9" fill="#7cc4ff">task-auto-run</tspan></text>
+<text y="282" class="s6" xml:space="preserve"><tspan x="100.2" fill="#e6edf3">this VS Code task starts when the folder is opened, with its terminal hidden</tspan></text>
+<text y="305" class="s6" xml:space="preserve"><tspan x="100.2" fill="#8b98a9">fix: read what it runs; remove `runOn: folderOpen` if you did not add it</tspan></text>
+<text y="338" class="s7" xml:space="preserve"><tspan x="28.0" fill="#e6edf3" font-weight="700">1 high, 1 medium, 0 low</tspan></text>
+</svg>
