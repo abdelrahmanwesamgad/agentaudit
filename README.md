@@ -98,6 +98,23 @@ your config allows. Loose allow rules, unpinned MCP packages, over-broad filesys
 secrets lying in files the agent can read turn a bad prompt into code execution or key theft.
 A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.json`, so run it on repos you did not write.
 
+## Measured on real projects
+
+On 2026-12-24 I ran it on 115 GitHub projects that were on my Mac: open-source projects I had cloned to contribute to, and my own forks. This is a convenience sample, not a random one, and it contains no known malicious repo, so it measures false positives only, not detection.
+
+| | Projects with a HIGH finding | HIGH | MEDIUM | LOW |
+|---|---|---|---|---|
+| Before (v0.1.25 plus the `dependsOn` fix) | 7 of 115 | 17 | 100 | 592 |
+| After (v0.1.26) | 0 of 115 | 0 | 110 | 592 |
+
+I checked all 17 HIGH findings by hand, from their file, line and structure, without displaying any secret value. None was a real problem:
+
+- 6 were `name = value` lines in agent instruction files (`CLAUDE.md`, `AGENTS.md`) that show code: a dictionary key, an f-string, a method call. Named assignments in markdown are no longer reported; known key formats and random-looking strings still are.
+- 6 were deliberately broken MCP configs in a project's test fixtures, and 2 were an example's `.env` with a demo password. Under a test-fixture or example folder these rules are now MEDIUM. A known key format and anything that runs code (hooks, auto-run tasks) stay HIGH there.
+- 3 were a committed `.env.test`, which frameworks keep in the repo on purpose. It is now handled like `.env.example`, so its values are MEDIUM and it gets no `.gitignore` finding.
+
+No other finding changed or disappeared.
+
 ## What it does NOT check (honest limits)
 
 - Not a vulnerability scanner: it does not look inside MCP packages or know which versions are malicious. "Pinned" only means a version is written down.

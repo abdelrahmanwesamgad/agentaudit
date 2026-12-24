@@ -19,7 +19,16 @@ fn is_env(n: &str) -> bool {
     n == ".env" || n.starts_with(".env.") || n.ends_with(".env")
 }
 fn is_env_template(n: &str) -> bool {
-    n.ends_with(".example") || n.ends_with(".sample") || n.ends_with(".template")
+    // templates, and the test env files frameworks commit on purpose (`.env.test`)
+    [".example", ".sample", ".template", ".test", ".testing"].iter().any(|e| n.ends_with(e))
+}
+
+/// A path under a test-fixture or example folder: its made-up secrets and
+/// deliberately broken configs are reported, but not as HIGH.
+fn in_sample_dir(rel: &str) -> bool {
+    let mut dirs: Vec<&str> = rel.split('/').collect();
+    dirs.pop();
+    dirs.iter().any(|d| ["test", "tests", "testdata", "examples", "example", "_examples"].contains(d) || d.ends_with("fixtures"))
 }
 
 fn small_file(p: &Path) -> bool {
@@ -332,6 +341,11 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 if docs && (!strong || kind == "secret-named assignment") {
                     continue;
                 }
+                // agent instructions show code: `period_key = "…"` or `this.token = load()` names no secret.
+                // A known key format or a random-looking string still counts there.
+                if name.ends_with(".md") && kind == "secret-named assignment" {
+                    continue;
+                }
                 // a script that looks for keys names the marker; a real key has its text on the next line
                 let next = || text.lines().nth(i + 1).is_some_and(|n| n.trim().len() >= 40 && n.trim().chars().all(|c| c.is_ascii_alphanumeric() || "+/=\\\"',".contains(c)));
                 if is_script(f) && kind == "private key block" && l.len() < 200 && !next() {
@@ -417,6 +431,14 @@ pub fn scan(root: &Path) -> Vec<Finding> {
     }).collect();
     let mut k = keep.into_iter();
     out.retain(|_| k.next().unwrap());
+    // a sample can excuse a made-up secret or a broken MCP config, never a known key format or code that runs
+    for f in out.iter_mut() {
+        let excusable = matches!(f.rule, "gitignore-env" | "mcp-literal-secret" | "mcp-broad-root" | "mcp-cleartext")
+            || f.rule == "secret" && f.msg.starts_with("secret-named assignment");
+        if f.sev == Sev::High && excusable && in_sample_dir(&f.file) {
+            f.sev = Sev::Medium;
+        }
+    }
     out.sort_by(|a, b| b.sev.cmp(&a.sev).then(a.file.cmp(&b.file)).then(a.line.cmp(&b.line)));
     // dedupe: one finding per (file, line, rule family); secret rules share a family
     let mut seen = std::collections::HashSet::new();
