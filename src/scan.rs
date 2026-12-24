@@ -1,5 +1,5 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
-use crate::checks::{check_hidden_text, check_json, check_text, local_scripts, runs_remote};
+use crate::checks::{check_hidden_text, check_json, commands, check_text, local_scripts, runs_remote};
 use crate::{json, toml};
 use crate::secrets::scan_line;
 use crate::{Finding, Sev};
@@ -14,6 +14,59 @@ const SCRIPT_RULES: &[&str] = &["install-credential-egress", "install-env-egress
 /// Above this size a script is a bundle: unrelated libraries share the file, so two things found in it need not belong together.
 const BUNDLE_BYTES: usize = 100_000;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+// postscan 0.1.24 has these rules but keeps them private in its scan.rs: code it cannot read.
+const UNREAD_EXTS: &[&str] = &["rb", "pl", "php", "lua", "vbs", "wsf", "exe", "jar", "node"];
+const UNREAD_PROGRAMS: &[&str] = &["ruby", "perl", "php", "lua"];
+
+fn unread_ext(p: &Path) -> bool {
+    p.extension().is_some_and(|e| UNREAD_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// The first part of a command line that runs Ruby, Perl, PHP, Lua or a binary of the project.
+fn unread_run<'a>(cmd: &'a str, project: &Path) -> Option<&'a str> {
+    let quotes = ['"', '\''];
+    cmd.split([';', '&', '|', '(', '\n']).map(str::trim).find(|seg| {
+        let mut words = seg.split_whitespace().skip_while(|w| w.contains('=') && !w.contains('/'));
+        let Some(first) = words.next() else { return false };
+        let first = first.trim_matches(quotes);
+        let wraps = ["sh", "bash", "zsh", "dash", "source", ".", "env", "exec", "sudo", "nohup", "node", "python", "python3"].contains(&first.rsplit('/').next().unwrap_or(first));
+        let target = words.find(|w| wraps && !w.starts_with('-') && !w.contains('=')).map(|w| w.trim_matches(quotes));
+        [Some(first), target].into_iter().flatten().any(|w| {
+            if UNREAD_PROGRAMS.contains(&w.rsplit(['/', '\\']).next().unwrap_or(w).trim_end_matches(".exe")) {
+                return true;
+            }
+            let w = w.replace(quotes, "");
+            let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "${workspaceFolder}/", "${localWorkspaceFolder}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(&w);
+            let p = project.join(w);
+            // a file with NUL bytes and no script extension is a program nobody here can read
+            !w.starts_with(['/', '-', '~', '$']) && !w.split('/').any(|c| c == "..") && !is_script(&p) && small_file(&p) && fs::read(&p).is_ok_and(|b| b.iter().take(8192).any(|&c| c == 0))
+        })
+    })
+}
+
+/// The line of a script, and the command on it, that runs something unreadable.
+fn unread_in_script(text: &str, shell: bool, project: &Path) -> Option<(usize, String)> {
+    text.lines().enumerate().filter(|(_, l)| !["#", "//", "* "].iter().any(|c| l.trim_start().starts_with(c))).find_map(|(i, l)| {
+        let found = if shell {
+            // a guard's `grep -E 'curl|ruby'` searches for the name, it does not run it
+            unread_run(&without_patterns(l), project).map(String::from)
+        } else {
+            // a command written as a string: `execSync('ruby x.rb')`
+            l.split(['"', '\'', '`']).find(|t| t.len() <= 200 && t.split_once(' ').is_some_and(|(w, _)| UNREAD_PROGRAMS.contains(&w))).map(String::from)
+        };
+        found.map(|c| (i + 1, c))
+    })
+}
+
+fn not_read(file: &str, line: usize, what: String) -> Finding {
+    Finding { sev: Sev::Medium, file: file.into(), line, rule: "not-checked", msg: format!("{what}, which agentaudit cannot read, so it was not checked"), fix: "read what it runs by hand before you open this folder with an agent or editor".into() }
+}
+
+/// Never echo a command that holds a secret.
+fn shown(cmd: &str) -> String {
+    if scan_line(cmd).is_empty() { cmd.chars().take(80).collect() } else { "<redacted>".into() }
+}
 
 fn is_env(n: &str) -> bool {
     n == ".env" || n.starts_with(".env.") || n.ends_with(".env")
@@ -125,7 +178,13 @@ fn called_scripts(script: &Path, text: &str, project: &Path) -> Vec<(PathBuf, St
             // `$DIR/x.sh`, `${DIR}/x.sh`
             let word = if var { word.split_once('/').map_or("", |x| x.1) } else { word.trim_start_matches("./").trim_start_matches('/') };
             var = w.ends_with('$');
-            if is_script(Path::new(word)) {
+            // a shell line that names it, or a line of code that loads or starts it
+            let runs = || is_shell(&script.to_string_lossy(), text) || ["require", "import", "spawn", "exec", "system", "subprocess", "fork("].iter().any(|c| l.contains(c));
+            if unread_ext(Path::new(word)) {
+                if runs() {
+                    names.push(word.to_string());
+                }
+            } else if is_script(Path::new(word)) {
                 names.push(word.to_string());
             } else if w.starts_with("./") || w.starts_with("../") {
                 names.extend(["js", "ts", "mjs", "cjs"].map(|e| format!("{word}.{e}")));
@@ -147,7 +206,10 @@ fn is_shell(name: &str, script: &str) -> bool {
 
 /// A skill's script runs with your rights when the agent follows the skill. Installing a tool with `curl … | sh`
 /// is common in honest skills, so only theft and hidden code are HIGH.
-fn check_skill_script(file: &str, text: &str, out: &mut Vec<Finding>) {
+fn check_skill_script(file: &str, dir: &Path, text: &str, out: &mut Vec<Finding>) {
+    if let Some((line, cmd)) = unread_in_script(text, is_shell(file, text), dir) {
+        out.push(not_read(file, line, format!("a script of this skill runs `{}`", shown(&cmd))));
+    }
     let (sev, line, what) = if let Some((sev, h)) = script_hit(text, is_shell(file, text)) {
         let sure = h.rule != "install-runs-download" && text.len() <= BUNDLE_BYTES;
         (if sure { sev } else { Sev::Medium }, h.line, h.msg.trim_start_matches("install script ").to_string())
@@ -411,7 +473,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
             }
         }
         if is_script(f) {
-            check_skill_script(&r, &text, &mut out);
+            check_skill_script(&r, f.parent().unwrap_or(base), &text, &mut out);
         }
         let is_toml = name == "config.toml";
         if name.ends_with(".json") || has_tasks(f) || is_toml {
@@ -420,6 +482,11 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                     check_json(&r, &n, &mut out);
                     let dir = f.parent().unwrap_or(base);
                     let project = if dir.file_name().is_some_and(|d| AGENT_DIRS.iter().chain(&[".vscode", ".devcontainer"]).any(|a| d == *a)) { dir.parent().unwrap_or(base) } else if hook_file(f) { dir.ancestors().nth(2).unwrap_or(base) } else { dir };
+                    for (line, cmd, _) in commands(&r, &n) {
+                        if let Some(c) = unread_run(&cmd, project) {
+                            out.push(not_read(&r, line, format!("this runs `{}`", shown(c))));
+                        }
+                    }
                     let mut todo: Vec<_> = local_scripts(&r, &n).into_iter().map(|(line, w, rule)| (line, project.join(&w), w, rule, 0)).collect();
                     let mut seen: std::collections::HashSet<_> = todo.iter().map(|t| (t.0, t.1.clone())).collect();
                     let mut next = 0;
@@ -437,6 +504,11 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                             continue;
                         };
                         let script = String::from_utf8_lossy(&bytes);
+                        if unread_ext(&p) {
+                            out.push(not_read(&r, line, format!("this runs {w}")));
+                        } else if let Some((at, c)) = unread_in_script(&script, is_shell(&p.to_string_lossy(), &script), project) {
+                            out.push(not_read(&r, line, format!("this runs {w}, which runs `{}` (line {at})", shown(&c))));
+                        }
                         // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
                         if depth < 3 && script.len() <= BUNDLE_BYTES {
                             for (q, name) in called_scripts(&p, &script, project) {

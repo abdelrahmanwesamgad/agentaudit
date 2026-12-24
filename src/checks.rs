@@ -558,7 +558,7 @@ fn runs_disguised(cmd: &str) -> bool {
 }
 
 /// Every command that hooks, MCP servers, auto-run tasks and `initializeCommand` run: line, command, rule for remote code.
-fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
+pub(crate) fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
     let mut v = vec![];
     let line = |n: &N| n.get("command").map_or(n.line, |c| c.line);
     root.walk(&mut |k, n| match k {

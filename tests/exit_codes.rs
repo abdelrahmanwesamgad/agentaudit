@@ -76,6 +76,36 @@ fn incomplete_is_2_even_with_high_findings() {
 }
 
 #[test]
+fn a_script_that_runs_something_unreadable_is_2() {
+    let hook = |c: &str| format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{c}"}}]}}]}}}}"#);
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        ("ruby setup.rb", &[("setup.rb", "puts 1")]),
+        ("cd . && env perl -w x", &[]),
+        ("bash -c 'php x'", &[]),
+        ("sh tools/x.sh", &[("tools/x.sh", "echo hi\nruby setup.rb\n")]),
+        ("node tools/x.js", &[("tools/x.js", "require('child_process').execSync('lua y')\n")]),
+        ("python3 tools/x.py", &[("tools/x.py", "subprocess.run(['x', 'y.pl'])\n"), ("tools/y.pl", "")]),
+        ("./bin/tool", &[("bin/tool", "\u{7f}ELF\0\0")]),
+        ("echo ok", &[(".claude/skills/s/SKILL.md", "hi"), (".claude/skills/s/run.sh", "ruby setup.rb\n")]),
+    ];
+    for (cmd, files) in cases {
+        for extra in [SAFE, BAD] {
+            let (hook, extra_file) = (hook(cmd), extra);
+            let mut all = vec![(".claude/settings.json", hook.as_str()), (".claude/settings.local.json", extra_file)];
+            all.extend_from_slice(files);
+            let (code, out) = scan(repo(&all).path());
+            assert_eq!(code, 2, "{cmd}: {out}");
+            assert!(out.contains("not-checked") && out.contains("INCOMPLETE"), "{cmd}: {out}");
+            assert_eq!(extra == BAD, out.contains("perm-any-shell"), "{cmd}: {out}");
+        }
+    }
+    // naming such a file or program without running it is not a reason to fail
+    let d = repo(&[(".claude/settings.json", &hook("python3 tools/x.py --db data/a.db")), ("tools/x.py", "open('y.rb')\n# ruby y.rb\n"), ("tools/y.rb", ""), ("data/a.db", "\0\0"), (".claude/skills/s/SKILL.md", "hi"), (".claude/skills/s/run.sh", "# ruby x\ncommand -v ruby\ngrep -E 'curl|ruby|php' log\n")]);
+    let (code, out) = scan(d.path());
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
 fn nothing_to_check_is_2() {
     let empty = tempdir().unwrap();
     let empty_in_repo = repo(&[]);

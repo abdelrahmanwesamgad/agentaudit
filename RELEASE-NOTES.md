@@ -1,3 +1,20 @@
+# v0.1.29
+
+## This can change your CI
+
+Projects whose agent scripts run something agentaudit cannot read (Ruby, Perl, PHP, Lua, a binary) now exit 2 (incomplete) where 0.1.28 exited 0.
+
+| Case | v0.1.28 | v0.1.29 |
+|---|---|---|
+| A hook, MCP server, auto-run task, `initializeCommand` or skill script runs Ruby, Perl, PHP, Lua or a binary in the project | 0, or 1 with a HIGH finding | 2 |
+
+This includes common setups such as an MCP server started with `php artisan`. All findings are still printed.
+
+## What changed
+
+- agentaudit now uses the rules of postscan 0.1.24. What it cannot read is listed as `not-checked` instead of looking clean.
+- Obfuscated JavaScript string escapes in scripts are now read (from postscan).
+
 # v0.1.28
 
 ## Exit codes changed: this can change your CI

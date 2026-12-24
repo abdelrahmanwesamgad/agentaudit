@@ -75,7 +75,7 @@ The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#e
 | 0 | Everything found was checked and there is no HIGH finding |
 | 0 | A project (a non-empty folder inside a git repository) with no agent configuration: `0 files checked: no agent configuration found in <path>` |
 | 1 | Everything found was checked and there is at least one HIGH finding |
-| 2 | Incomplete: something could not be checked (a `not-checked` finding: unreadable, a symlink, or over 2 MB). All findings are still printed. This wins over 1, because 1 would read as "these are all the problems" |
+| 2 | Incomplete: something could not be checked (a `not-checked` finding: unreadable, a symlink, over 2 MB, or something that is run and agentaudit cannot read, such as `ruby setup.rb`, Perl, PHP, Lua or a binary). All findings are still printed. This wins over 1, because 1 would read as "these are all the problems" |
 | 2 | Nothing to check: an empty folder, or no agent configuration in a folder that is not in a git repository |
 | 2 | Wrong usage, a URL, a path that cannot be opened, or a path inside `.git` |
 
