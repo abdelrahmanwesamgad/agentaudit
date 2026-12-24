@@ -1,4 +1,4 @@
-# v0.1.28 (draft)
+# v0.1.28
 
 ## Exit codes changed: this can change your CI
 
