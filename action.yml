@@ -38,6 +38,9 @@ runs:
         token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
         echo "::stop-commands::$token"
         rc=0
-        "$bin" scan "$SCAN_PATH" || rc=$?
+        "$bin" scan "$SCAN_PATH" 2>"$d/err" || rc=$?
+        cat "$d/err"
         echo "::$token::"
+        n=$(grep -oE '^[0-9]+ file(\(s\))? checked' "$d/err" | head -n1 || true)
+        echo "agentaudit: ${n:-0 files checked} (exit code $rc)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
         exit $rc

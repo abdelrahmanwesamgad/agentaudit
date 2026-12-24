@@ -10,7 +10,7 @@ It also audits your own setup: exposed keys, permission rules that allow everyth
 
 - Never runs anything, never opens a network connection, never prints a secret's value.
 - Rust with no third-party dependencies. macOS, Linux and Windows.
-- `--json` for scripts. Exit code 1 on any HIGH finding, 2 when nothing was scanned (wrong usage, a URL, a path it cannot open).
+- `--json` for scripts. [Exit codes](#exit-codes): 1 on a HIGH finding, 2 when the scan is incomplete or did not happen.
 
 ## Install
 
@@ -66,7 +66,20 @@ jobs:
       - uses: abdelrahmanwesamgad/agentaudit@020ca4f4b6f1452b2f6caf6270eeb3bd284d6ff8 # v0.1.27
 ```
 
-The job fails on any HIGH finding. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
+The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#exit-codes)), and writes the number of files checked to its summary. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
+
+## Exit codes
+
+| Exit code | When |
+|---|---|
+| 0 | Everything found was checked and there is no HIGH finding |
+| 0 | A project (a non-empty folder inside a git repository) with no agent configuration: `0 files checked: no agent configuration found in <path>` |
+| 1 | Everything found was checked and there is at least one HIGH finding |
+| 2 | Incomplete: something could not be checked (a `not-checked` finding: unreadable, a symlink, or over 2 MB). All findings are still printed. This wins over 1, because 1 would read as "these are all the problems" |
+| 2 | Nothing to check: an empty folder, or no agent configuration in a folder that is not in a git repository |
+| 2 | Wrong usage, a URL, a path that cannot be opened, or a path inside `.git` |
+
+`--help` and `--version` exit 0.
 
 ## What it checks
 
@@ -123,7 +136,7 @@ No other finding changed or disappeared.
 - JSON may contain comments and trailing commas. A file that still cannot be parsed gives a MEDIUM "not parsed" finding and skips structural checks (the secret scan still runs). The same goes for Codex `config.toml`, which also keeps its line-by-line checks. Aider yml gets the secret scan only.
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.
 - `.gitignore` matching is simple (`*`, leading `/`, trailing `/`); negation lines and `**` are ignored. It does not ask git.
-- Inside agent directories only top-level files, `rules/`, and the markdown in `.claude/commands`, `skills` and `agents` are read (no transcripts, plugin caches). Dev container commands that run inside the container (`postCreateCommand` and others) are not checked. Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding; other skipped files are not mentioned. Invalid UTF-8 is read lossily.
+- Inside agent directories only top-level files, `rules/`, and the markdown in `.claude/commands`, `skills` and `agents` are read (no transcripts, plugin caches). Dev container commands that run inside the container (`postCreateCommand` and others) are not checked. Symlinks (including a symlinked `.gitignore`) and files over 2 MB are never read. JSON agent config or an agent directory skipped for that reason, and any file that cannot be read, gets a MEDIUM `not-checked` finding and the scan exits 2; other skipped files (such as a `.env` or markdown file over 2 MB) are not mentioned. Invalid UTF-8 is read lossily.
 - Scanned files are treated as hostile: the `.gitignore` matcher is linear-time per pattern (at most 10,000 patterns), `\uXXXX` escapes are decoded, the last duplicate JSON key wins (as in `JSON.parse`), and control characters in printed findings are replaced with `?`.
 - A literal secret in an ignored `.env` is reported LOW, not zero: any agent running there can read it.
 - Rule names and severities are my judgment, not a standard. Not independently validated against other tools.

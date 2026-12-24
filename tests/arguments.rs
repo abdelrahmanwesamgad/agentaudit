@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 #[test]
 fn a_closed_stdout_is_not_a_crash() {
     let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(".mcp.json"), "{}").unwrap();
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let o = Command::new(env!("CARGO_BIN_EXE_agentaudit")).args(["scan", "."]).current_dir(d.path()).stdout(writer).stderr(Stdio::piped()).output().unwrap();

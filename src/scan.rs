@@ -38,7 +38,7 @@ fn small_file(p: &Path) -> bool {
 
 /// Config an agent would load but `small_file` refuses (symlink, over the size cap): listed so the scan can say it was not checked.
 fn unchecked_config(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e == "json" || e == "code-workspace") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+    p.extension().is_some_and(|e| e == "json" || e == "toml" || e == "code-workspace") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
 /// Files VS Code reads auto-run tasks from.
@@ -188,10 +188,17 @@ fn is_script(p: &Path) -> bool {
 /// Scripts, and with `md` also the markdown, under `.claude/commands`, `skills`, `agents` or next to a `SKILL.md`.
 /// Symlinks are not followed.
 fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
-    let mut v: Vec<_> = fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    let Ok(rd) = fs::read_dir(dir) else {
+        out.push(dir.to_path_buf()); // `scan` reports it as not checked
+        return;
+    };
+    let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     v.sort();
     for p in v {
-        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        let Ok(m) = fs::symlink_metadata(&p) else {
+            out.push(dir.to_path_buf());
+            continue;
+        };
         if m.is_dir() {
             if !p.ends_with("node_modules") && !p.ends_with(".git") {
                 walk_skill(&p, md, out);
@@ -211,12 +218,18 @@ fn walk_agent(p: &Path, name: &str, out: &mut Vec<PathBuf>) {
     let mut sub: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     sub.sort();
     for f in sub {
-        if small_file(&f) || unchecked_config(&f) {
+        if fs::symlink_metadata(&f).is_err() {
+            out.push(p.to_path_buf());
+        } else if small_file(&f) || unchecked_config(&f) {
             out.push(f);
         } else if (name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) || f.ends_with("skills")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
             walk_skill(&f, name == ".claude", out);
         } else if (f.ends_with("rules") || f.ends_with(".continue/mcpServers")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
-            let mut rs: Vec<_> = fs::read_dir(&f).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            let Ok(rd) = fs::read_dir(&f) else {
+                out.push(f);
+                continue;
+            };
+            let mut rs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
             rs.sort();
             out.extend(rs.into_iter().filter(|r| small_file(r)));
         }
@@ -242,7 +255,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
     for p in v {
         let name = p.file_name().unwrap().to_string_lossy().to_string();
-        let Ok(ft) = fs::symlink_metadata(&p).map(|m| m.file_type()) else { continue };
+        let Ok(ft) = fs::symlink_metadata(&p).map(|m| m.file_type()) else {
+            out.push(dir.to_path_buf()); // listable but not enterable
+            continue;
+        };
         if ft.is_symlink() {
             // CLAUDE.md -> AGENTS.md style links are common and harmless; linked config is not
             if AGENT_DIRS.contains(&name.as_str()) || name == ".vscode" || ((NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p)) && unchecked_config(&p)) {
@@ -319,6 +335,11 @@ pub fn targets(root: &Path) -> Vec<PathBuf> {
         files.retain(|f| seen.insert(f.clone())); // a skill inside a skill
     }
     files
+}
+
+/// How many of the `targets` can actually be read.
+pub fn checked(root: &Path) -> usize {
+    targets(root).iter().filter(|f| (root.is_file() || small_file(f)) && f.is_file() && fs::File::open(f).is_ok()).count()
 }
 
 pub fn scan(root: &Path) -> Vec<Finding> {
@@ -408,7 +429,13 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                         if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) && !small_file(&p) {
                             out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which is a symlink or over 2 MB, so it was not checked"), fix: "read that script by hand before you open this folder with an agent or editor".into() });
                         }
-                        let Some(bytes) = small_file(&p).then(|| fs::read(&p).ok()).flatten() else { continue };
+                        if !small_file(&p) {
+                            continue;
+                        }
+                        let Ok(bytes) = fs::read(&p) else {
+                            out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which could not be read, so it was not checked"), fix: "check that script's permissions, then scan again".into() });
+                            continue;
+                        };
                         let script = String::from_utf8_lossy(&bytes);
                         // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
                         if depth < 3 && script.len() <= BUNDLE_BYTES {

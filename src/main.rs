@@ -53,9 +53,17 @@ const USAGE: &str = "usage: agentaudit scan [FOLDER] [--json]
        agentaudit --version
 
 Checks a folder on your computer (default: the current one) for risky AI agent and editor config.
-Read-only. Exit code: 0 no HIGH finding, 1 HIGH finding, 2 nothing was scanned (wrong usage or unreadable path).";
+Read-only.
 
-/// Stop with exit 2: nothing was scanned.
+Exit code  Meaning
+0          everything found was checked, no HIGH finding
+0          a project (inside a git repository) with no agent configuration: 0 files checked
+1          everything found was checked, at least one HIGH finding
+2          incomplete: something could not be checked (not-checked), with or without HIGH findings
+2          nothing to check: an empty folder, or no agent configuration and not a git repository
+2          wrong usage, a URL, a path that cannot be opened, or a path inside .git";
+
+/// Stop with exit 2.
 fn fail(msg: &str) -> ! {
     eprintln!("agentaudit: {msg}");
     exit(2);
@@ -95,6 +103,11 @@ fn check_path(path: &Path) {
     }
 }
 
+/// A non-empty folder inside a git repository (`.git` is a file in worktrees and submodules).
+fn is_project(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) && path.canonicalize().is_ok_and(|p| p.ancestors().any(|a| a.join(".git").exists()))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let json = args.iter().any(|a| a == "--json");
@@ -119,10 +132,24 @@ fn main() {
             let path = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("."));
             check_path(&path);
             let fs = scan(&path);
+            let checked = agentaudit::scan::checked(&path);
+            let shown = clean(&path.to_string_lossy());
+            // a scan that skipped something must never pass, and 1 would hide that it was incomplete
+            let skipped = fs.iter().filter(|f| f.rule == "not-checked").count();
+            let nothing = checked == 0 && skipped == 0;
+            if nothing && !is_project(&path) {
+                eprintln!("0 files checked: nothing was checked, is this the right folder? ({shown})");
+                exit(2);
+            }
             if json { print_json(&fs) } else { print_table(&fs) }
-            match agentaudit::scan::targets(&path).len() {
-                0 => eprintln!("agentaudit: no agent config files found under {}, so nothing was checked", clean(&path.to_string_lossy())),
-                n => eprintln!("{n} file(s) checked"),
+            if nothing {
+                eprintln!("0 files checked: no agent configuration found in {shown}");
+            } else {
+                eprintln!("{checked} file(s) checked");
+            }
+            if skipped > 0 {
+                eprintln!("agentaudit: INCOMPLETE scan, {skipped} item(s) were not checked (see not-checked); exit 2");
+                exit(2);
             }
             exit(if fs.iter().any(|f| f.sev == Sev::High) { 1 } else { 0 });
         }
