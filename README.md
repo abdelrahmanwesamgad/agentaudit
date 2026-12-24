@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: abdelrahmanwesamgad/agentaudit@020ca4f4b6f1452b2f6caf6270eeb3bd284d6ff8 # v0.1.27
+      - uses: abdelrahmanwesamgad/agentaudit@5d309deb2aa0607abf022ea0c99e6fccdb408c49 # v0.1.28
 ```
 
 The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#exit-codes)), and writes the number of files checked to its summary. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
