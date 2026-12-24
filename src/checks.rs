@@ -404,14 +404,26 @@ pub fn check_json(file: &str, root: &N, out: &mut Vec<Finding>) {
     }
 }
 
-/// Tasks VS Code (and Cursor) starts by itself when the folder is opened.
+/// Tasks VS Code (and Cursor) starts by itself when the folder is opened, and the tasks those start through `dependsOn`.
 fn auto_tasks<'a>(file: &str, root: &'a N) -> Vec<&'a N> {
     let tasks = match root.get("tasks") {
         Some(t) if file.ends_with(".code-workspace") => t.get("tasks"),
         t => t.filter(|_| file.ends_with("tasks.json")),
     };
     let tasks = tasks.map_or(&[][..], |t| t.arr());
-    tasks.iter().filter(|t| t.get("runOptions").and_then(|r| r.get("runOn")).and_then(|r| r.str()) == Some("folderOpen")).collect()
+    let name = |t: &'a N| t.get("label").or_else(|| t.get("taskName")).and_then(|l| l.str());
+    let (mut found, mut rest): (Vec<&N>, Vec<&N>) = tasks.iter().partition(|t| t.get("runOptions").and_then(|r| r.get("runOn")).and_then(|r| r.str()) == Some("folderOpen"));
+    let mut i = 0;
+    while let Some(d) = found.get(i).map(|t| t.get("dependsOn")) {
+        let wanted: std::collections::HashSet<&str> = d.into_iter().flat_map(|d| d.str().into_iter().chain(d.arr().iter().filter_map(|x| x.str()))).collect();
+        if !wanted.is_empty() {
+            let (next, other) = rest.into_iter().partition(|t| name(t).is_some_and(|n| wanted.contains(n)));
+            rest = other;
+            found.extend::<Vec<&N>>(next);
+        }
+        i += 1;
+    }
+    found
 }
 
 /// The task, and its variants per system: `"osx": {"command": ...}`.

@@ -14,7 +14,7 @@ MEDIUM  .vscode/tasks.json:8  task-auto-run           this VS Code task starts w
 1 high, 1 medium, 0 low
 ```
 
-This one is real: a file named like a font that is really a script, started by a hidden VS Code task when you open the folder and trust it. On 2026-12-22 I checked 287 public GitHub repos that have a task set to run on folder open: 51 of them did this.
+This one is real: a file named like a font that is really a script, started by a hidden VS Code task when you open the folder and trust it. In a sample of 287 public GitHub repos that have a task set to run on folder open (2026-12-22), 51 were set up to do this.
 
 It also audits your own setup: exposed keys, permission rules that allow everything, unpinned MCP servers.
 

