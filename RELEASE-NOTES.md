@@ -1,3 +1,17 @@
+# v0.1.30
+
+## This can change your CI
+
+A skill whose scripts are Ruby, Perl, PHP, Lua or a program file now exits 2 (incomplete) where 0.1.29 exited 0.
+
+| Case | v0.1.29 | v0.1.30 |
+|---|---|---|
+| A `.rb`, `.pl`, `.php`, `.lua`, `.vbs`, `.wsf`, `.exe`, `.jar` or `.node` file in a skill, command or agent folder | not listed, 0 | `not-checked`, 2 |
+
+## What changed
+
+- 0.1.29 already marked Ruby run from a hook as `not-checked`. The same script inside a skill folder was skipped and the scan looked clean. It is now listed.
+
 # v0.1.29
 
 ## This can change your CI
