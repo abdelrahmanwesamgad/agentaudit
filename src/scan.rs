@@ -207,7 +207,9 @@ fn is_shell(name: &str, script: &str) -> bool {
 /// A skill's script runs with your rights when the agent follows the skill. Installing a tool with `curl … | sh`
 /// is common in honest skills, so only theft and hidden code are HIGH.
 fn check_skill_script(file: &str, dir: &Path, text: &str, out: &mut Vec<Finding>) {
-    if let Some((line, cmd)) = unread_in_script(text, is_shell(file, text), dir) {
+    if let Some(ext) = Path::new(file).extension().filter(|_| unread_ext(Path::new(file))) {
+        out.push(not_read(file, 1, format!("this skill script is a .{} file", ext.to_string_lossy())));
+    } else if let Some((line, cmd)) = unread_in_script(text, is_shell(file, text), dir) {
         out.push(not_read(file, line, format!("a script of this skill runs `{}`", shown(&cmd))));
     }
     let (sev, line, what) = if let Some((sev, h)) = script_hit(text, is_shell(file, text)) {
@@ -265,7 +267,7 @@ fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
             if !p.ends_with("node_modules") && !p.ends_with(".git") {
                 walk_skill(&p, md, out);
             }
-        } else if md && p.extension().is_some_and(|e| e == "md") && small_file(&p) || is_script(&p) && m.is_file() {
+        } else if md && p.extension().is_some_and(|e| e == "md") && small_file(&p) || (is_script(&p) || unread_ext(&p)) && m.is_file() {
             out.push(p); // a script over the size cap is reported as not checked
         }
     }
@@ -472,7 +474,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 out.push(Finding { sev, file: r.clone(), line: i + 1, rule, msg: format!("{kind} ({len} chars)"), fix: fix.into() });
             }
         }
-        if is_script(f) {
+        if is_script(f) || unread_ext(f) {
             check_skill_script(&r, f.parent().unwrap_or(base), &text, &mut out);
         }
         let is_toml = name == "config.toml";

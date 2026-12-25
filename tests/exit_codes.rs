@@ -157,3 +157,17 @@ fn the_action_summary_names_the_file_count() {
         assert!(fs::read_to_string(&summary).unwrap().contains(want));
     }
 }
+
+#[test]
+fn a_skill_script_in_an_unreadable_language_is_2() {
+    for (name, body) in [("run.rb", "puts 1\n"), ("x.pl", "print 1;\n"), ("x.php", "<?php echo 1;\n"), ("tool.exe", "MZ\0\0")] {
+        let path = format!(".claude/skills/s/{name}");
+        let d = repo(&[(".claude/skills/s/SKILL.md", "hi"), (path.as_str(), body)]);
+        let (code, out) = scan(d.path());
+        assert_eq!(code, 2, "{name}: {out}");
+        assert!(out.contains("not-checked") && out.contains(name), "{name}: {out}");
+    }
+    // a readable skill script stays 0
+    let d = repo(&[(".claude/skills/s/SKILL.md", "hi"), (".claude/skills/s/run.sh", "echo hi\n")]);
+    assert_eq!(scan(d.path()).0, 0);
+}
