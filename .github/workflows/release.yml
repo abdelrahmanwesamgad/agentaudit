@@ -19,6 +19,8 @@ jobs:
     needs: create
     permissions:
       contents: write
+      id-token: write # signs the build provenance
+      attestations: write
     # macOS and Windows too: GitHub's macOS runners are scarce and dropped releases; CI still tests on both
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -27,7 +29,7 @@ jobs:
       NAME: ${{ github.event.repository.name }}
       MACOSX_DEPLOYMENT_TARGET: "11.0" # zig defaults to the newest macOS
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - run: |
@@ -46,6 +48,9 @@ jobs:
             tar -czf "$NAME-$t.tar.gz" -C "target/$t/release" "$f" LICENSE
             shasum -a 256 "$NAME-$t.tar.gz" > "$NAME-$t.tar.gz.sha256"
           done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "*.tar.gz"
       - run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$NAME"-*.tar.gz "$NAME"-*.tar.gz.sha256
         env:
           GH_TOKEN: ${{ github.token }}
