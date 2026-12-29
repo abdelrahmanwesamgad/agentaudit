@@ -1,3 +1,17 @@
+# Unreleased
+
+## What changed
+
+- `.envrc` (direnv) and mise configs, which run when you enter the folder, are read. Downloading and running code, sending secrets and hidden code are HIGH (`env-remote-exec`, `env-sends-secrets`). Ordinary setup stays quiet.
+- HTML comments in instruction files that order the agent to read or send secrets, use an address, run commands or keep something from you are HIGH (`md-hidden-order`). So is a visible order that uses a secret file or an address and says to hide it (`md-hides-from-user`). `SKILL.md` in the skills of other agents is now read.
+- Bidirectional control characters that reorder source code ("Trojan Source") are HIGH (`trojan-source`).
+- Hooks that run a `package.json` script are judged by the script itself: HIGH, LOW or MEDIUM.
+
+## This can change your CI
+
+- Source files are now read too. A project that keeps direction-changing characters in code on purpose, such as test data for a compiler or linter, now fails.
+- A hook such as `npm run lint` that was MEDIUM can become LOW or HIGH.
+
 # v0.1.32
 
 ## What changed

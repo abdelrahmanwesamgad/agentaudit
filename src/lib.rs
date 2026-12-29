@@ -1,9 +1,12 @@
 //! agentaudit: read-only audit of AI coding agent configuration. std only.
 pub mod checks;
 pub mod json;
+mod npm;
+mod orders;
 pub mod scan;
 pub mod secrets;
 pub mod toml;
+mod trojan;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Sev {

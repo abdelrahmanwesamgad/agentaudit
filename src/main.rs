@@ -136,7 +136,7 @@ fn main() {
             let shown = clean(&path.to_string_lossy());
             // a scan that skipped something must never pass, and 1 would hide that it was incomplete
             let skipped = fs.iter().filter(|f| f.rule == "not-checked").count();
-            let nothing = checked == 0 && skipped == 0;
+            let nothing = checked == 0 && skipped == 0 && fs.is_empty();
             if nothing && !is_project(&path) {
                 eprintln!("0 files checked: nothing was checked, is this the right folder? ({shown})");
                 exit(2);

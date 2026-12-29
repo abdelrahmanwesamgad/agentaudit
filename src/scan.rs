@@ -1,19 +1,21 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
-use crate::checks::{check_hidden_text, check_instruction_egress, check_json, commands, check_text, local_scripts, ordinary_hook_command, runs_remote};
-use crate::{json, toml};
+use crate::checks::{check_hidden_text, check_instruction_egress, check_json, check_on_enter, check_text, commands, hook_danger, is_bad, local_path_word, local_scripts, mise_commands, ordinary_hook_command, runs_remote};
+use crate::{json, npm, orders, toml, trojan};
 use crate::secrets::scan_line;
 use crate::{Finding, Sev};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline", ".zed"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "venv", ".venv"];
-const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
+const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc", ".envrc", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml"];
 /// What postscan looks for in install scripts that is just as bad in a script a hook, MCP server or task starts.
 const SCRIPT_RULES: &[&str] = &["install-credential-egress", "install-env-egress", "install-hidden-code", "install-runs-download", "install-dns-egress", "install-identity-egress"];
 /// Above this size a script is a bundle: unrelated libraries share the file, so two things found in it need not belong together.
 const BUNDLE_BYTES: usize = 100_000;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PACKAGE_COMMANDS: usize = 100;
 
 // postscan 0.1.24 has these rules but keeps them private in its scan.rs: code it cannot read.
 const UNREAD_EXTS: &[&str] = &["rb", "pl", "php", "lua", "vbs", "wsf", "exe", "jar", "node"];
@@ -89,14 +91,26 @@ fn in_sample_dir(rel: &str) -> bool {
     dirs.iter().any(|d| ["test", "tests", "testdata", "__tests__", "examples", "example", "_examples"].contains(d) || d.ends_with("fixtures"))
 }
 
-fn small_file(p: &Path) -> bool {
+pub(crate) fn small_file(p: &Path) -> bool {
     // symlink_metadata: a symlink (to a secret elsewhere, a FIFO, /dev/zero) is never read
     fs::symlink_metadata(p).map(|m| m.is_file() && m.len() <= MAX_BYTES).unwrap_or(false)
 }
 
 /// Config an agent would load but `small_file` refuses (symlink, over the size cap): listed so the scan can say it was not checked.
 fn unchecked_config(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e == "json" || e == "toml" || e == "code-workspace") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+    p.extension().is_some_and(|e| e == "json" || e == "toml" || e == "code-workspace") && !small_file(p) || p.ends_with(".envrc") && !small_file(p) && !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+/// `.config/mise/config.toml`, `.mise/config.toml`, `mise/conf.d/*.toml` and the files named `mise.toml`.
+fn is_mise(p: &Path) -> bool {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let parent = p.parent();
+    let in_mise = |d: Option<&Path>| d.and_then(Path::file_name).is_some_and(|n| n == "mise" || n == ".mise");
+    name.ends_with(".toml")
+        && (["mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml"].contains(&name)
+            || name.starts_with("config.") && in_mise(parent)
+            || parent.is_some_and(|d| d.ends_with("conf.d")) && in_mise(parent.and_then(Path::parent))
+            || name.starts_with("mise.") && parent.is_some_and(|d| d.ends_with(".config")))
 }
 
 /// Files VS Code reads auto-run tasks from.
@@ -138,7 +152,7 @@ pub(crate) fn only_prints(line: &str) -> bool {
 }
 
 /// The line without what it only searches for: a guard has `grep -E '(curl|wget).*\|\s*sh'` or `[[ $cmd =~ curl.*sh ]]`.
-fn without_patterns(line: &str) -> String {
+pub(crate) fn without_patterns(line: &str) -> String {
     let mut out = String::new();
     let mut rest = line;
     while let Some(i) = rest.find("grep ") {
@@ -209,6 +223,129 @@ fn is_shell(name: &str, script: &str) -> bool {
     name.ends_with("sh") || script.lines().next().is_some_and(|l| l.starts_with("#!") && l.ends_with("sh"))
 }
 
+/// Line in the config, path, name for messages, rule, how many scripts deep.
+type Script = (usize, PathBuf, String, &'static str, usize);
+
+/// Read the scripts `r` runs, and the ones those call. Returns the ones with nothing to report, by line and name.
+fn follow_scripts(r: &str, project: &Path, mut todo: Vec<Script>, out: &mut Vec<Finding>) -> std::collections::HashSet<(usize, String)> {
+    let mut seen: std::collections::HashSet<_> = todo.iter().map(|t| (t.0, t.1.clone())).collect();
+    let mut clean_scripts: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
+    let mut next = 0;
+    while next < todo.len() {
+        let (line, p, w, rule, depth) = todo[next].clone();
+        next += 1;
+        let before = out.len();
+        if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) && !small_file(&p) {
+            out.push(Finding { sev: Sev::Medium, file: r.into(), line, rule: "not-checked", msg: format!("this runs {w}, which is a symlink or over 2 MB, so it was not checked"), fix: "read that script by hand before you open this folder with an agent or editor".into() });
+        }
+        if small_file(&p) {
+            match fs::read(&p) {
+                Err(_) => out.push(Finding { sev: Sev::Medium, file: r.into(), line, rule: "not-checked", msg: format!("this runs {w}, which could not be read, so it was not checked"), fix: "check that script's permissions, then scan again".into() }),
+                Ok(bytes) => {
+                    let script = String::from_utf8_lossy(&bytes);
+                    if unread_ext(&p) {
+                        out.push(not_read(r, line, format!("this runs {w}")));
+                    } else if let Some((at, c)) = unread_in_script(&script, is_shell(&p.to_string_lossy(), &script), project) {
+                        out.push(not_read(r, line, format!("this runs {w}, which runs `{}` (line {at})", shown(&c))));
+                    }
+                    // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
+                    if depth < 3 && script.len() <= BUNDLE_BYTES {
+                        for (q, name) in called_scripts(&p, &script, project) {
+                            if todo.len() < 200 && seen.insert((line, q.clone())) {
+                                todo.push((line, q, format!("{w}, which uses {name}"), rule, depth + 1));
+                            }
+                        }
+                    }
+                    if script.lines().any(line_runs_remote) {
+                        // the first script may only name the second one, not run it
+                        out.push(Finding { sev: if depth > 0 { Sev::Medium } else { Sev::High }, file: r.into(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
+                    } else if let Some((sev, h)) = script_hit(&script, is_shell(&p.to_string_lossy(), &script)) {
+                        let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
+                        out.push(Finding { sev, file: r.into(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
+                    }
+                    if out.len() == before {
+                        clean_scripts.insert((line, w));
+                    }
+                }
+            }
+        }
+    }
+    clean_scripts
+}
+
+/// The files a `.envrc` sources or runs by path, which need no script extension.
+fn envrc_files(text: &str, project: &Path) -> Vec<(usize, String)> {
+    let mut v = vec![];
+    for (i, l) in text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with('#')) {
+        for seg in l.split([';', '&', '|']) {
+            let mut w = seg.split_whitespace().map(|w| w.trim_matches(['"', '\'']));
+            let found = match w.next() {
+                Some("source" | "." | "sh" | "bash" | "zsh" | "source_env" | "source_env_if_exists") => w.next(),
+                Some(x) if x.starts_with("./") || x.starts_with("$PWD/") => Some(x),
+                _ => None,
+            };
+            let Some(f) = found else { continue };
+            let f = ["$PWD/", "${PWD}/", "./"].iter().find_map(|p| f.strip_prefix(p)).unwrap_or(f);
+            if f.starts_with(['/', '-', '~', '$', '<']) || f.split('/').any(|c| c == "..") || v.len() >= 50 {
+                continue;
+            }
+            let f = if project.join(f).is_dir() { format!("{f}/.envrc") } else { f.to_string() };
+            if fs::symlink_metadata(project.join(&f)).is_ok() {
+                v.push((i + 1, f));
+            }
+        }
+    }
+    v
+}
+
+/// `.envrc` (direnv) and mise configs run by themselves when you enter the folder.
+fn check_enter_file(r: &str, f: &Path, base: &Path, text: &str, mise: Option<&json::N>, out: &mut Vec<Finding>) {
+    if text.len() > BUNDLE_BYTES {
+        out.push(Finding { sev: Sev::Medium, file: r.into(), line: 1, rule: "not-checked", msg: "this file runs when you enter the folder and is over 100 KB, so it was not checked".into(), fix: "read it by hand before you enter the folder with direnv or mise on".into() });
+        return;
+    }
+    let mut project = f.parent().unwrap_or(base);
+    while mise.is_some() && project.file_name().is_some_and(|n| ["mise", ".mise", ".config", "conf.d"].iter().any(|d| n == *d)) {
+        project = project.parent().unwrap_or(base);
+    }
+    let (commands, sourced) = match mise {
+        Some(n) => mise_commands(n),
+        None => (vec![], envrc_files(text, project)),
+    };
+    let local = |w: &str| ["{{config_root}}/", "{{ config_root }}/", "$MISE_CONFIG_ROOT/", "$MISE_PROJECT_ROOT/", "$PWD/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(w).to_string();
+    let mut todo: Vec<Script> = vec![];
+    let mut add = |line: usize, w: String| {
+        let p = project.join(&w);
+        // only files of this project: never follow a path out of it
+        if todo.len() < 50 && !w.starts_with(['/', '~', '$']) && !w.split('/').any(|c| c == "..") && fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) {
+            todo.push((line, p, w, "env-remote-exec", 0));
+        }
+    };
+    for (line, w) in sourced {
+        add(line, local(&w));
+    }
+    if mise.is_none() {
+        check_on_enter(r, 1, true, text, out);
+    }
+    for (line, cmd) in &commands {
+        check_on_enter(r, *line, false, cmd, out);
+    }
+    let run = if mise.is_some() { commands } else { text.lines().enumerate().filter(|l| !l.1.trim_start().starts_with('#')).map(|(i, l)| (i + 1, l.to_string())).collect() };
+    for (line, cmd) in run {
+        for w in cmd.split_whitespace() {
+            let w = local(&w.replace(['"', '\''], ""));
+            if w.contains('/') && is_script(Path::new(&w)) {
+                add(line, w);
+            }
+        }
+        // `ruby setup.rb` of the project; `ruby -e ...` to ask for a path is ordinary
+        if let Some(c) = unread_run(&cmd, project).filter(|c| c.split_whitespace().any(|w| unread_ext(Path::new(w)) && project.join(w).is_file())) {
+            out.push(not_read(r, line, format!("this runs `{}`", shown(c))));
+        }
+    }
+    follow_scripts(r, project, todo, out);
+}
+
 /// A skill's script runs with your rights when the agent follows the skill. Installing a tool with `curl … | sh`
 /// is common in honest skills, so only theft and hidden code are HIGH.
 fn check_skill_script(file: &str, dir: &Path, text: &str, out: &mut Vec<Finding>) {
@@ -256,7 +393,7 @@ fn is_script(p: &Path) -> bool {
 
 /// Scripts, and with `md` also the markdown, under `.claude/commands`, `skills`, `agents` or next to a `SKILL.md`.
 /// Symlinks are not followed.
-fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
+fn walk_skill(dir: &Path, md: bool, skill_md: bool, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else {
         out.push(dir.to_path_buf()); // `scan` reports it as not checked
         return;
@@ -270,9 +407,9 @@ fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
         };
         if m.is_dir() {
             if !p.ends_with("node_modules") && !p.ends_with(".git") {
-                walk_skill(&p, md, out);
+                walk_skill(&p, md, skill_md, out);
             }
-        } else if md && p.extension().is_some_and(|e| e == "md") && small_file(&p) || (is_script(&p) || unread_ext(&p)) && m.is_file() || is_key_file(p.file_name().and_then(|n| n.to_str()).unwrap_or("")) && small_file(&p) {
+        } else if (md && p.extension().is_some_and(|e| e == "md") || skill_md && p.ends_with("SKILL.md")) && small_file(&p) || (is_script(&p) || unread_ext(&p)) && m.is_file() || is_key_file(p.file_name().and_then(|n| n.to_str()).unwrap_or("")) && small_file(&p) {
             out.push(p); // a script over the size cap is reported as not checked
         }
     }
@@ -292,7 +429,7 @@ fn walk_agent(p: &Path, name: &str, out: &mut Vec<PathBuf>) {
         } else if small_file(&f) || unchecked_config(&f) {
             out.push(f);
         } else if (name == ".claude" && MD_DIRS.iter().any(|d| f.ends_with(d)) || f.ends_with("skills")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
-            walk_skill(&f, name == ".claude", out);
+            walk_skill(&f, name == ".claude", true, out);
         } else if (f.ends_with("rules") || f.ends_with(".continue/mcpServers")) && fs::symlink_metadata(&f).is_ok_and(|m| m.is_dir()) {
             let Ok(rd) = fs::read_dir(&f) else {
                 out.push(f);
@@ -320,7 +457,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     v.sort();
     if v.iter().any(|p| p.ends_with("SKILL.md")) {
-        walk_skill(dir, false, out);
+        walk_skill(dir, false, false, out);
     }
     for p in v {
         let name = p.file_name().unwrap().to_string_lossy().to_string();
@@ -341,7 +478,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_env(&name) || name.starts_with(".aider") || is_key_file(&name)) && (small_file(&p) || unchecked_config(&p)) {
+        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_mise(&p) || is_env(&name) || name.starts_with(".aider") || is_key_file(&name)) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -368,7 +505,7 @@ fn glob(p: &[u8], s: &[u8]) -> bool {
     }
     p[pi..].iter().all(|&c| c == b'*')
 }
-fn ignored(pats: &[String], rel: &str) -> bool {
+pub(crate) fn ignored(pats: &[String], rel: &str) -> bool {
     let base = rel.rsplit('/').next().unwrap_or(rel);
     pats.iter().any(|p| {
         let p = p.trim_start_matches('/').trim_end_matches('/');
@@ -449,7 +586,9 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         }
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         // image names and task arguments look like random strings, as examples in docs do
-        let docs = in_claude_md_dir(f) || is_script(f) || has_tasks(f) || name.ends_with("devcontainer.json");
+        let envrc = name == ".envrc";
+        let mise = is_mise(f);
+        let docs = in_claude_md_dir(f) || is_script(f) || has_tasks(f) || name.ends_with("devcontainer.json") || envrc || mise;
         let key_file = is_key_file(&name);
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {
@@ -489,7 +628,19 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         if is_script(f) || unread_ext(f) {
             check_skill_script(&r, f.parent().unwrap_or(base), &text, &mut out);
         }
-        let is_toml = name == "config.toml";
+        if envrc {
+            check_enter_file(&r, f, base, &text, None, &mut out);
+        }
+        if mise {
+            match toml::parse(&text) {
+                Ok(n) => check_enter_file(&r, f, base, &text, Some(&n), &mut out),
+                Err((line, m)) => {
+                    out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "parse", msg: format!("not parsed as TOML ({m}); read line by line"), fix: "fix the syntax, then scan again".into() });
+                    check_enter_file(&r, f, base, &text, None, &mut out);
+                }
+            }
+        }
+        let is_toml = name == "config.toml" && !mise;
         if name.ends_with(".json") || has_tasks(f) || is_toml {
             match if is_toml { toml::parse(&text) } else { json::parse(&text) } {
                 Ok(n) => {
@@ -501,45 +652,41 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                             out.push(not_read(&r, line, format!("this runs `{}`", shown(c))));
                         }
                     }
-                    let mut todo: Vec<_> = local_scripts(&r, &n).into_iter().map(|(line, w, rule)| (line, project.join(&w), w, rule, 0)).collect();
-                    let mut seen: std::collections::HashSet<_> = todo.iter().map(|t| (t.0, t.1.clone())).collect();
-                    let mut clean_scripts: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
-                    let mut next = 0;
-                    while next < todo.len() {
-                        let (line, p, w, rule, depth) = todo[next].clone();
-                        next += 1;
-                        let before = out.len();
-                        if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) && !small_file(&p) {
-                            out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which is a symlink or over 2 MB, so it was not checked"), fix: "read that script by hand before you open this folder with an agent or editor".into() });
+                    let mut todo: Vec<Script> = local_scripts(&r, &n).into_iter().map(|(line, w, rule)| (line, project.join(&w), w, rule, 0)).collect();
+                    // what `npm run x` and friends really run, from package.json
+                    let mut packages: HashMap<String, Option<npm::Expanded>> = HashMap::new();
+                    let mut calls: Vec<(usize, &str, String)> = vec![];
+                    for (line, cmd, rule) in commands(&r, &n) {
+                        if !packages.contains_key(&cmd) {
+                            // every distinct command reads package.json, so a config cannot ask for thousands
+                            if packages.len() >= MAX_PACKAGE_COMMANDS {
+                                out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: "too many different commands: the package.json scripts of the rest were not looked up".into(), fix: "read the rest by hand".into() });
+                                break;
+                            }
+                            packages.insert(cmd.clone(), npm::expand(&cmd, project));
                         }
-                        if small_file(&p) {
-                            match fs::read(&p) {
-                                Err(_) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which could not be read, so it was not checked"), fix: "check that script's permissions, then scan again".into() }),
-                                Ok(bytes) => {
-                                    let script = String::from_utf8_lossy(&bytes);
-                                    if unread_ext(&p) {
-                                        out.push(not_read(&r, line, format!("this runs {w}")));
-                                    } else if let Some((at, c)) = unread_in_script(&script, is_shell(&p.to_string_lossy(), &script), project) {
-                                        out.push(not_read(&r, line, format!("this runs {w}, which runs `{}` (line {at})", shown(&c))));
-                                    }
-                                    // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
-                                    if depth < 3 && script.len() <= BUNDLE_BYTES {
-                                        for (q, name) in called_scripts(&p, &script, project) {
-                                            if todo.len() < 200 && seen.insert((line, q.clone())) {
-                                                todo.push((line, q, format!("{w}, which uses {name}"), rule, depth + 1));
-                                            }
-                                        }
-                                    }
-                                    if script.lines().any(line_runs_remote) {
-                                        // the first script may only name the second one, not run it
-                                        out.push(Finding { sev: if depth > 0 { Sev::Medium } else { Sev::High }, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
-                                    } else if let Some((sev, h)) = script_hit(&script, is_shell(&p.to_string_lossy(), &script)) {
-                                        let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
-                                        out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
-                                    }
-                                    if out.len() == before {
-                                        clean_scripts.insert((line, w));
-                                    }
+                        if packages[&cmd].is_some() {
+                            calls.push((line, rule, cmd));
+                        }
+                    }
+                    let expanded: Vec<(usize, &str, &npm::Expanded)> = calls.iter().filter_map(|(line, rule, cmd)| Some((*line, *rule, packages[cmd].as_ref()?))).collect();
+                    for (line, rule, e) in &expanded {
+                        for (at, body) in &e.bodies {
+                            if let Some(c) = unread_run(body, at) {
+                                out.push(not_read(&r, *line, format!("a package script runs `{}`", shown(c))));
+                            }
+                            todo.extend(body.split_whitespace().filter_map(|w| local_path_word(&w.replace(['"', '\''], "")).map(String::from)).map(|w| (*line, at.join(&w), w, *rule, 0)));
+                        }
+                    }
+                    let clean_scripts = follow_scripts(&r, project, todo, &mut out);
+                    for (line, rule, e) in &expanded {
+                        for (_, body) in &e.bodies {
+                            let hook = *rule == "hook-remote-exec";
+                            let danger = if hook { hook_danger(body) } else { is_bad(body).then_some((*rule, "downloads and runs code or sends secrets", "remove it")) };
+                            if let Some((found, what, fix)) = danger {
+                                out.push(Finding { sev: Sev::High, file: r.clone(), line: *line, rule: found, msg: format!("this runs a package.json script which {what}"), fix: fix.into() });
+                                if hook {
+                                    out.retain(|f| !(f.file == r && f.line == *line && f.rule == "hook-shell"));
                                 }
                             }
                         }
@@ -555,7 +702,12 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                         }
                         let line = f.line;
                         let cmds: Vec<&String> = hook_cmds.iter().filter(|(l, _)| *l == line).map(|(_, c)| c).collect();
-                        if !cmds.is_empty() && cmds.iter().all(|c| ordinary_hook_command(c, &|w| clean_scripts.contains(&(line, w.to_string())))) {
+                        let clean = |w: &str| clean_scripts.contains(&(line, w.to_string()));
+                        let ordinary = |c: &String| match packages.get(c).and_then(Option::as_ref) {
+                            Some(e) => !e.unresolved && !e.plain.is_empty() && e.plain.iter().all(|c| ordinary_hook_command(c, &clean)),
+                            None => ordinary_hook_command(c, &clean),
+                        };
+                        if !cmds.is_empty() && cmds.iter().all(|c| ordinary(c)) {
                             f.sev = Sev::Low;
                         }
                     }
@@ -566,6 +718,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         if [".md", ".mdc", "rules"].iter().any(|e| name.ends_with(e)) {
             check_hidden_text(&r, &text, &mut out);
             check_instruction_egress(&r, &text, &mut out);
+            orders::check_orders(&r, &text, &mut out);
         }
         let is_yaml = (name.ends_with(".yaml") || name.ends_with(".yml")) && f.iter().any(|c| c == ".continue");
         if is_toml || is_yaml || (name.ends_with(".md") && in_claude_md_dir(f)) {
@@ -584,6 +737,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
             out.push(Finding { sev: Sev::Medium, file: r.clone(), line: 1, rule: "gitignore-agent-state", msg: format!("{name} (chat history) is not in .gitignore"), fix: "add `.aider*` to .gitignore".into() });
         }
     }
+    trojan::check_sources(root, &mut out);
     // one literal-secret finding per line: the structural one wins
     let keep: Vec<bool> = out.iter().map(|f| {
         !(f.rule.starts_with("secret") && out.iter().any(|g| g.rule == "mcp-literal-secret" && g.file == f.file && g.line == f.line))

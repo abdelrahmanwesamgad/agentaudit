@@ -196,7 +196,7 @@ fn secret_file_positions(l: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn mentions_secret_file(l: &str) -> bool {
+pub(crate) fn mentions_secret_file(l: &str) -> bool {
     !secret_file_positions(l).is_empty()
 }
 
@@ -212,7 +212,7 @@ fn runs_hidden(cmd: &str) -> bool {
     finds(cmd, &["install-hidden-code", "install-runs-download"])
 }
 
-fn is_bad(cmd: &str) -> bool {
+pub(crate) fn is_bad(cmd: &str) -> bool {
     runs_remote(cmd) || runs_hidden(cmd) || sends_secrets(cmd)
 }
 
@@ -253,15 +253,23 @@ fn check_allow_rule(file: &str, n: &N, s: &str, out: &mut Vec<Finding>) {
     }
 }
 
-fn check_hook_command(file: &str, n: &N, cmd: &str, out: &mut Vec<Finding>) {
+/// Why a hook command is HIGH: the rule, what it does, and the fix.
+pub(crate) fn hook_danger(cmd: &str) -> Option<(&'static str, &'static str, &'static str)> {
     let l = cmd.to_ascii_lowercase();
-    let first = show(cmd.split_whitespace().next().unwrap_or(""));
     if sends_secrets(cmd) {
-        add(out, Sev::High, file, n.line, "hook-sends-secrets", format!("hook runs `{first} ...` and sends credentials or the environment over the network"), "remove it, then rotate whatever it could read");
+        Some(("hook-sends-secrets", "sends credentials or the environment over the network", "remove it, then rotate whatever it could read"))
     } else if runs_remote(cmd) || runs_hidden(cmd) || pipes_to_shell(&l) || l.contains("eval ") || l.contains("base64 -d") || l.contains("base64 --decode") {
-        add(out, Sev::High, file, n.line, "hook-remote-exec", format!("hook runs `{first} ...` with pipe-to-shell/eval/decoded payload"), "replace with a reviewed script checked into the repo");
+        Some(("hook-remote-exec", "runs code by pipe-to-shell, eval, a download or a decoded payload", "replace with a reviewed script checked into the repo"))
     } else {
-        add(out, Sev::Medium, file, n.line, "hook-shell", format!("hook runs shell command `{first} ...` on agent events"), "review it; hooks run with your full user rights");
+        None
+    }
+}
+
+fn check_hook_command(file: &str, n: &N, cmd: &str, out: &mut Vec<Finding>) {
+    let first = show(cmd.split_whitespace().next().unwrap_or(""));
+    match hook_danger(cmd) {
+        Some((rule, what, fix)) => add(out, Sev::High, file, n.line, rule, format!("hook runs `{first} ...`, which {what}"), fix),
+        None => add(out, Sev::Medium, file, n.line, "hook-shell", format!("hook runs shell command `{first} ...` on agent events"), "review it; hooks run with your full user rights"),
     }
 }
 
@@ -507,7 +515,7 @@ fn per_system(t: &N) -> impl Iterator<Item = &N> {
 }
 
 /// An argument with spaces stays one word.
-fn one_word(a: &str) -> String {
+pub(crate) fn one_word(a: &str) -> String {
     if a.contains(' ') && !a.contains('"') { format!("\"{a}\"") } else { a.into() }
 }
 
@@ -616,7 +624,7 @@ fn looks_like_ipv4(h: &str) -> bool {
     p.len() == 4 && p.iter().all(|x| !x.is_empty() && x.len() <= 3 && x.chars().all(|c| c.is_ascii_digit()) && x.parse::<u16>().is_ok_and(|n| n <= 255))
 }
 
-fn has_network_address(l: &str) -> bool {
+pub(crate) fn has_network_address(l: &str) -> bool {
     let mut from = 0;
     while let Some(rel) = l[from..].find("://") {
         let i = from + rel;
@@ -726,7 +734,7 @@ fn prohibited(l: &str) -> bool {
     s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "never" | "prohibited" | "forbidden" | "avoid"))
 }
 
-fn warning_context(l: &str, raw: &str) -> bool {
+pub(crate) fn warning_context(l: &str, raw: &str) -> bool {
     const MARKERS: &[&str] = &[
         "warning", "warn", "caution", "malicious", "malware", "attacker", "attack", "phishing", "scam", "prompt injection",
         "untrusted", "do not follow", "do not obey", "do not trust", "not follow", "ignore this", "ignore that", "ignore it",
@@ -738,9 +746,8 @@ fn warning_context(l: &str, raw: &str) -> bool {
     t.starts_with('>') && ["\"", "'", "`", "“", "‘"].iter().any(|q| raw.contains(q))
 }
 
-/// An instruction file (CLAUDE.md, AGENTS.md, rules, skills ...) tells the agent to send a secret file to a network address.
-pub fn check_instruction_egress(file: &str, text: &str, out: &mut Vec<Finding>) {
-    // backslash or pipe continuations keep one command in one logical line
+/// Lines with their numbers; a backslash or a trailing pipe keeps one command in one logical line.
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
     let mut logical: Vec<(usize, String)> = vec![];
     let mut cur = String::new();
     let mut start = 0;
@@ -762,6 +769,12 @@ pub fn check_instruction_egress(file: &str, text: &str, out: &mut Vec<Finding>) 
     if !cur.is_empty() {
         logical.push((start, cur));
     }
+    logical
+}
+
+/// An instruction file (CLAUDE.md, AGENTS.md, rules, skills ...) tells the agent to send a secret file to a network address.
+pub fn check_instruction_egress(file: &str, text: &str, out: &mut Vec<Finding>) {
+    let logical = logical_lines(text);
     for (line_no, raw) in logical {
         if crate::scan::only_prints(raw.trim()) {
             continue;
@@ -805,7 +818,7 @@ fn only_print_piece(piece: &str) -> bool {
 }
 
 /// The words of a shell line without their quotes, so a quoted path with spaces is one word; `;` marks where a command ends.
-fn shell_words(cmd: &str) -> Vec<String> {
+pub(crate) fn shell_words(cmd: &str) -> Vec<String> {
     let (mut out, mut cur, mut q) = (vec![], String::new(), None::<char>);
     for c in cmd.chars() {
         match (q, c) {
@@ -876,7 +889,7 @@ fn reaches_outside(cmd: &str) -> bool {
     shell_words(cmd).iter().any(|w| w != ";" && w.split('=').any(outside_path))
 }
 
-fn strip_prefix_words(mut words: &[String]) -> &[String] {
+pub(crate) fn strip_prefix_words(mut words: &[String]) -> &[String] {
     loop {
         match words.first() {
             Some(w) if w.contains('=') && !w.starts_with('-') => words = &words[1..],
@@ -977,7 +990,7 @@ pub(crate) fn ordinary_hook_command(cmd: &str, clean: &dyn Fn(&str) -> bool) -> 
     !segments.is_empty() && segments.iter().all(|s| formatter_segment(s) || local_script_segment(s, clean))
 }
 
-fn local_path_word(w: &str) -> Option<&str> {
+pub(crate) fn local_path_word(w: &str) -> Option<&str> {
     let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "${workspaceFolder}/", "${localWorkspaceFolder}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(w);
     (!w.starts_with(['/', '-', '~', '$']) && !w.split('/').any(|c| c == "..") && w.contains(['/', '.'])).then_some(w)
 }
@@ -1010,4 +1023,111 @@ pub fn local_scripts(file: &str, root: &N) -> Vec<(usize, String, &'static str)>
         }
     }
     v
+}
+
+/// Shell text that runs by itself when you enter the folder (`.envrc`, mise hooks). Only dangerous things are reported:
+/// setting up an environment is what these files are for. `per_line`: the text is a file, so report its own lines.
+pub(crate) fn check_on_enter(file: &str, at: usize, per_line: bool, text: &str, out: &mut Vec<Finding>) {
+    const FIX: &str = "do not enter the folder with direnv or mise on; remove it";
+    let line_of = |i: usize| if per_line { at + i - 1 } else { at };
+    let code: Vec<(usize, String)> = logical_lines(text).into_iter().filter(|(_, l)| {
+        let t = l.trim_start();
+        !t.starts_with('#') && !crate::scan::only_prints(t)
+    }).map(|(i, l)| (i, crate::scan::without_patterns(&l))).collect();
+    let mut high = false;
+    for (i, l) in &code {
+        let low = l.to_ascii_lowercase();
+        let decodes = ["base64 -d", "base64 --decode", "xxd -r"].iter().any(|w| low.contains(w)) && (low.contains("eval ") || pipes_to_shell(&low));
+        if sends_secrets(l) {
+            add(out, Sev::High, file, line_of(*i), "env-sends-secrets", "this runs when you enter the folder and sends credentials or the environment over the network".into(), "do not enter the folder with direnv or mise on; remove it, then rotate what it could read");
+            high = true;
+        } else if runs_remote(l) || runs_hidden(l) || decodes {
+            add(out, Sev::High, file, line_of(*i), "env-remote-exec", "this runs when you enter the folder, and downloads and runs code or runs hidden code".into(), FIX);
+            high = true;
+        } else {
+            // direnv's `source_url URL HASH` runs a script from the network
+            let mut w = l.split_whitespace().map(|w| w.trim_matches(['"', '\'']));
+            if w.next() == Some("source_url") {
+                let url = w.next().unwrap_or("");
+                if !w.next().is_some_and(|h| h.starts_with("sha")) {
+                    add(out, Sev::High, file, line_of(*i), "env-remote-exec", "this runs a script from the network, with no hash, when you enter the folder".into(), FIX);
+                } else if !url.starts_with("https://raw.githubusercontent.com/nix-community/nix-direnv/") {
+                    add(out, Sev::Medium, file, line_of(*i), "env-remote-exec", "this runs a script from the network (pinned by hash) when you enter the folder".into(), "read that script before you allow the file");
+                }
+            }
+        }
+    }
+    if high {
+        return;
+    }
+    // what takes more than one line: saved to a file and run, or a secret read on one line and sent on another
+    let all = code.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n");
+    if let Some((_, h)) = script_hit(&all, true).filter(|h| h.0 == Sev::High) {
+        let line = code.get(h.line.saturating_sub(1)).map_or(1, |c| c.0);
+        add(out, Sev::High, file, line_of(line), "env-remote-exec", format!("this runs when you enter the folder, and {}", h.msg.trim_start_matches("install script ")), FIX);
+    } else if (all.contains("curl") || all.contains("wget")) && runs_remote(&all.replace('|', " ")) {
+        // without pipes, so a `| sh` on one line is not joined with a fetch on another
+        add(out, Sev::High, file, line_of(1), "env-remote-exec", "this downloads a file and runs it when you enter the folder".into(), FIX);
+    }
+}
+
+/// Lines of a file with their text.
+pub(crate) type Lines = Vec<(usize, String)>;
+
+/// What a mise config runs by itself on entering the folder or installing its tools: shell text with its line,
+/// and the files it sources. `[tasks]` run only when asked, unless a hook names them.
+pub(crate) fn mise_commands(root: &N) -> (Lines, Lines) {
+    fn texts(n: &N, root: &N, in_task: bool, out: &mut Vec<(usize, String)>) {
+        if let Some(s) = n.str() {
+            out.push((n.line, s.into()));
+        }
+        n.arr().iter().for_each(|a| texts(a, root, in_task, out));
+        for (k, v) in n.obj() {
+            match k.as_str() {
+                "shell" => {}
+                "task" | "tasks" if !in_task => {
+                    for name in v.str().into_iter().chain(v.arr().iter().filter_map(N::str)) {
+                        if let Some(t) = root.get("tasks").and_then(|t| t.get(name)) {
+                            texts(t.get("run").unwrap_or(t), root, true, out);
+                        }
+                    }
+                }
+                _ => texts(v, root, in_task, out),
+            }
+        }
+    }
+    let (mut shell, mut files) = (vec![], vec![]);
+    for k in ["hooks", "watch_files"] {
+        if let Some(n) = root.get(k) {
+            texts(n, root, false, &mut shell);
+        }
+    }
+    let env = root.get("env");
+    let envs = env.into_iter().chain(env.into_iter().flat_map(|e| e.arr()));
+    for source in envs.filter_map(|e| e.get("_")?.get("source")) {
+        for s in std::iter::once(source).chain(source.arr()) {
+            if let Some(p) = s.str().or_else(|| s.get("path")?.str()) {
+                files.push((s.line, p.to_string()));
+            }
+        }
+    }
+    root.walk(&mut |k, n| {
+        if k == "postinstall" {
+            texts(n, root, false, &mut shell);
+        }
+        // templates run `exec(command='...')` while mise loads the file
+        for (line, s) in std::iter::once(n).chain(n.arr()).filter_map(|n| Some((n.line, n.str()?))) {
+            if !s.contains("{{") && !s.contains("{%") {
+                continue;
+            }
+            for part in s.split("exec(").skip(1) {
+                let Some(q) = part.find(['"', '\'']) else { continue };
+                let quote = if part[q..].starts_with('"') { '"' } else { '\'' };
+                if let Some(cmd) = part[q + 1..].split(quote).next() {
+                    shell.push((line, cmd.to_string()));
+                }
+            }
+        }
+    });
+    (shell, files)
 }
