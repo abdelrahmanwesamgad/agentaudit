@@ -56,6 +56,7 @@ fn check(s: &str) -> bool {
         }
     }
     agentaudit::checks::check_hidden_text("CLAUDE.md", s, &mut vec![]);
+    agentaudit::checks::check_instruction_egress("CLAUDE.md", s, &mut vec![]);
     agentaudit::checks::check_text(".codex/config.toml", s, &mut vec![]);
     agentaudit::checks::check_text(".claude/commands/a.md", s, &mut vec![]);
     s.lines().for_each(|l| drop(agentaudit::secrets::scan_line(l)));

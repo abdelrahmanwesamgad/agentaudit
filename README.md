@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: abdelrahmanwesamgad/agentaudit@5eb1cd8303c2dccefa5e73b7899db3771ed23fe6 # v0.1.30
+      - uses: abdelrahmanwesamgad/agentaudit@d868e8696606ed3b2d066185de8c1217a3b8d86e # v0.1.31
 ```
 
 The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#exit-codes)), and writes the number of files checked to its summary. It downloads the release binary and checks it against the checksum published with it, or builds from source where there is none. Linux and macOS runners.
@@ -85,7 +85,7 @@ The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#e
 
 | Area | Examples |
 |---|---|
-| Secrets in agent/env files | known key prefixes, JWTs, private keys, secret-named assignments, high-entropy strings. Prints kind and length only, never the value. |
+| Secrets in agent/env files and private key files | known key prefixes, JWTs, private keys, secret-named assignments, high-entropy strings. A file named like a private key (`*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`) is reported HIGH only when it has a `-----BEGIN ... PRIVATE KEY-----` line; LOW under a test, fixture or example folder. Public keys and certificates are not reported. Prints kind and length only, never the value. |
 | Claude Code `.claude/settings*.json` (and any JSON with `allow` / `allowedTools` / `hooks`) | `Bash(*)`, curl-pipe-sh, `rm -rf`, force push, sudo, `bash -c`, reads of `~/.ssh` / `.aws` / `.env`, `defaultMode: bypassPermissions`, `skipDangerousModePermissionPrompt`, `enableAllProjectMcpServers`, hooks running shell (HIGH when the hook, or a script in the repo it runs, downloads code and runs it, or sends credentials), hooks posting to a remote address, `statusLine` / `apiKeyHelper` style commands that download and run code, `ANTHROPIC_BASE_URL` pointing at another server, `additionalDirectories` of `/` or `~` |
 | `.claude/commands`, `skills`, `agents` (`*.md`) | commands that run while the file loads and download code or send secrets, `permissionMode: bypassPermissions`, known key formats |
 | Codex `config.toml`, `hooks.json` | `sandbox_mode = "danger-full-access"`, settings that download and run code, hooks (also their Windows command) and MCP servers with the same checks as for Claude Code |
@@ -93,15 +93,15 @@ The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#e
 | `.npmrc` | `dangerously-allow-all-scripts=true` (MEDIUM): npm 12 would run every package's install script without asking. Nothing else in the file is checked |
 | `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json` | tasks that start when the folder is opened (HIGH when they download and run code, MEDIUM when their terminal is hidden, else LOW), an `initializeCommand` that downloads and runs code on your own machine |
 | Hooks of Cursor, Windsurf, Gemini (`.cursor/hooks.json` and the like), GitHub Copilot (`.github/hooks/*.json`, `.github/copilot/settings*.json`) and Grok Build (`.grok/hooks/*.json`) | the same checks as Claude Code hooks, for every shell or system the hook names |
-| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code, sends your keys, logins or environment variables away (also inside a DNS lookup), or runs hidden (base64, hex) code. MEDIUM when a script only names a login file, as a guard does, when it sends the machine name, as a notifier does, or when it is a bundle over 100 KB, where unrelated library code can look the same. Scripts that such a script calls or imports from the same project are read too, 3 levels deep |
+| Any hook, MCP server, auto-run task or `initializeCommand` | a font, image or media file run as a program (`node fonts/x.woff2`), a local script that downloads and runs code, sends your keys, logins or environment variables away (also inside a DNS lookup), or runs hidden (base64, hex) code. MEDIUM when a script only names a login file, as a guard does, when it sends the machine name, as a notifier does, or when it is a bundle over 100 KB, where unrelated library code can look the same. Scripts that such a script calls or imports from the same project are read too, 3 levels deep. A hook that runs a clean project script, or a common formatter, linter or test command (`prettier`, `eslint`, `pytest`, `cargo fmt` ...), is LOW `hook-shell`; `npm run`, `yarn` and `make`, which run what the project wrote under that name, unknown commands and commands reaching outside the project stay MEDIUM |
 | Skills: scripts in `.claude/skills` and other agents' `skills` folders, and next to any `SKILL.md` | a script that sends your keys, logins or environment variables away or runs hidden code (HIGH); one that downloads code and runs it, as installers do (MEDIUM); known key formats. Run it on a skill before you install it |
-| Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.cursor/rules`, ...) | text you cannot see but a model reads: invisible Unicode, direction-changing characters |
+| Instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.cursor/rules`, `skills` and `commands` markdown) | text you cannot see but a model reads: invisible Unicode, direction-changing characters. A command or sentence that sends `.env`, `~/.ssh`, `~/.aws`, `.npmrc`, `.netrc` or a private key to a network address (HIGH); prohibitions (`never send .env`), quoted warnings and harmless commands are ignored |
 | `.gitignore` (only when the scan root has `.git` or `.gitignore`) | `.env*` present but not ignored, `.claude/settings.local.json`, `.aider*` history not ignored |
 
 HIGH means fix it now. A remote MCP server without an auth header is LOW (most sign in with OAuth). An `.env*` file missing from `.gitignore` is HIGH only when a secret is seen in it. Secret-named values in `.env.example`-style templates are MEDIUM; known key formats are HIGH anywhere.
 
 Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
-`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, `.github/hooks/*.json`, `.github/copilot/*.json`, `.grok/hooks/*.json`, plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, `.github/hooks/*.json`, `.github/copilot/*.json`, `.grok/hooks/*.json`, private key files (`*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
 `.codex/`, `.gemini/`, `.windsurf/`, `.continue/` (+ `mcpServers/`), `.roo/`, `.cline/`, `.zed/`. YAML files in `.continue/` get the secret and download-and-run checks only.
 
 ## Threat model
@@ -132,6 +132,7 @@ No other finding changed or disappeared.
 
 - Not a vulnerability scanner: it does not look inside MCP packages or know which versions are malicious. "Pinned" only means a version is written down.
 - Heuristics. False positives (high-entropy path-like tokens) and false negatives (secrets in unusual shapes, obfuscated commands, rules phrased in a way the string matching misses) both happen. Absence of findings is not a clean bill of health.
+- Private key files are only checked by name and the `-----BEGIN ... PRIVATE KEY-----` marker; other names are not picked. Instruction-file checks match commands and sentences line by line: a secret sent in pieces across unrelated lines, encoded first, or with a destination that is not a URL, domain or IP address can be missed. Hook commands are only LOW for the listed common formatter, linter and test commands, or for a project script agentaudit could read cleanly.
 - Permission rules are matched as strings, not evaluated the way the agent evaluates them. `deny` and `ask` lists are not used to cancel an `allow`, so a risky allow that a deny covers is still reported.
 - JSON may contain comments and trailing commas. A file that still cannot be parsed gives a MEDIUM "not parsed" finding and skips structural checks (the secret scan still runs). The same goes for Codex `config.toml`, which also keeps its line-by-line checks. Aider yml gets the secret scan only.
 - Sandboxing, network egress, OS-level permissions, enterprise managed settings, environment variables of the running shell, shell history and agent transcripts are out of scope.

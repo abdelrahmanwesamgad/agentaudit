@@ -1,5 +1,5 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
-use crate::checks::{check_hidden_text, check_json, commands, check_text, local_scripts, runs_remote};
+use crate::checks::{check_hidden_text, check_instruction_egress, check_json, commands, check_text, local_scripts, ordinary_hook_command, runs_remote};
 use crate::{json, toml};
 use crate::secrets::scan_line;
 use crate::{Finding, Sev};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const AGENT_DIRS: &[&str] = &[".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".continue", ".roo", ".cline", ".zed"];
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "venv", ".venv"];
-const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
+const NAMES: &[&str] = &[".mcp.json", "mcp.json", "claude_desktop_config.json", ".claude.json", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "SKILL.md", ".aider.conf.yml", ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "devcontainer.json", ".devcontainer.json", ".npmrc"];
 /// What postscan looks for in install scripts that is just as bad in a script a hook, MCP server or task starts.
 const SCRIPT_RULES: &[&str] = &["install-credential-egress", "install-env-egress", "install-hidden-code", "install-runs-download", "install-dns-egress", "install-identity-egress"];
 /// Above this size a script is a bundle: unrelated libraries share the file, so two things found in it need not belong together.
@@ -75,13 +75,18 @@ fn is_env_template(n: &str) -> bool {
     // templates, and the test env files frameworks commit on purpose (`.env.test`)
     [".example", ".sample", ".template", ".test", ".testing"].iter().any(|e| n.ends_with(e))
 }
+/// A file whose name says it holds a private key: `*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`.
+fn is_key_file(n: &str) -> bool {
+    let l = n.to_ascii_lowercase();
+    l.ends_with(".pem") || l.ends_with(".key") || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(&l.as_str())
+}
 
 /// A path under a test-fixture or example folder: its made-up secrets and
 /// deliberately broken configs are reported, but not as HIGH.
 fn in_sample_dir(rel: &str) -> bool {
     let mut dirs: Vec<&str> = rel.split('/').collect();
     dirs.pop();
-    dirs.iter().any(|d| ["test", "tests", "testdata", "examples", "example", "_examples"].contains(d) || d.ends_with("fixtures"))
+    dirs.iter().any(|d| ["test", "tests", "testdata", "__tests__", "examples", "example", "_examples"].contains(d) || d.ends_with("fixtures"))
 }
 
 fn small_file(p: &Path) -> bool {
@@ -125,7 +130,7 @@ fn is_test(rel: &str) -> bool {
 }
 
 /// `echo "Install it with: curl … | sh" >&2` prints the command.
-fn only_prints(line: &str) -> bool {
+pub(crate) fn only_prints(line: &str) -> bool {
     let l = line.trim().replace("\\\"", "");
     let l = l.trim_end_matches(">&2").trim_end_matches('1').trim_end();
     let one_text = |q: char| l.starts_with(&format!("echo {q}")) && l.ends_with(q) && l.matches(q).count() == 2;
@@ -267,7 +272,7 @@ fn walk_skill(dir: &Path, md: bool, out: &mut Vec<PathBuf>) {
             if !p.ends_with("node_modules") && !p.ends_with(".git") {
                 walk_skill(&p, md, out);
             }
-        } else if md && p.extension().is_some_and(|e| e == "md") && small_file(&p) || (is_script(&p) || unread_ext(&p)) && m.is_file() {
+        } else if md && p.extension().is_some_and(|e| e == "md") && small_file(&p) || (is_script(&p) || unread_ext(&p)) && m.is_file() || is_key_file(p.file_name().and_then(|n| n.to_str()).unwrap_or("")) && small_file(&p) {
             out.push(p); // a script over the size cap is reported as not checked
         }
     }
@@ -336,7 +341,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_env(&name) || name.starts_with(".aider")) && (small_file(&p) || unchecked_config(&p)) {
+        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_env(&name) || name.starts_with(".aider") || is_key_file(&name)) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -445,8 +450,13 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         let env_ignored = is_env(&name) && !is_env_template(&name) && ignored(&pats, &r);
         // image names and task arguments look like random strings, as examples in docs do
         let docs = in_claude_md_dir(f) || is_script(f) || has_tasks(f) || name.ends_with("devcontainer.json");
+        let key_file = is_key_file(&name);
         for (i, l) in text.lines().enumerate() {
             for (kind, len, strong) in scan_line(l) {
+                // in a key file only a real private key marker counts
+                if key_file && kind != "private key block" {
+                    continue;
+                }
                 // skill docs are full of `API_KEY="your-key"` examples: only known key formats count there
                 if docs && (!strong || kind == "secret-named assignment") {
                     continue;
@@ -463,6 +473,8 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                 }
                 let (sev, rule, fix) = if env_ignored {
                     (Sev::Low, "secret-in-ignored-env", "ok if never committed; note any agent run here can read it")
+                } else if key_file && in_sample_dir(&r) {
+                    (Sev::Low, "secret", "ok if this is a throwaway test key; remove it if it was ever real")
                 } else if strong && (is_env_template(&name) && kind == "secret-named assignment" || is_script(f) && is_test(&r)) {
                     // only the variable's name says secret, and a template is where placeholders live; tests hold made-up keys
                     (Sev::Medium, "secret-possible", "make sure this is a placeholder; if it is real, rotate it")
@@ -491,40 +503,60 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                     }
                     let mut todo: Vec<_> = local_scripts(&r, &n).into_iter().map(|(line, w, rule)| (line, project.join(&w), w, rule, 0)).collect();
                     let mut seen: std::collections::HashSet<_> = todo.iter().map(|t| (t.0, t.1.clone())).collect();
+                    let mut clean_scripts: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
                     let mut next = 0;
                     while next < todo.len() {
                         let (line, p, w, rule, depth) = todo[next].clone();
                         next += 1;
+                        let before = out.len();
                         if fs::symlink_metadata(&p).is_ok_and(|m| !m.is_dir()) && !small_file(&p) {
                             out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which is a symlink or over 2 MB, so it was not checked"), fix: "read that script by hand before you open this folder with an agent or editor".into() });
                         }
-                        if !small_file(&p) {
-                            continue;
-                        }
-                        let Ok(bytes) = fs::read(&p) else {
-                            out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which could not be read, so it was not checked"), fix: "check that script's permissions, then scan again".into() });
-                            continue;
-                        };
-                        let script = String::from_utf8_lossy(&bytes);
-                        if unread_ext(&p) {
-                            out.push(not_read(&r, line, format!("this runs {w}")));
-                        } else if let Some((at, c)) = unread_in_script(&script, is_shell(&p.to_string_lossy(), &script), project) {
-                            out.push(not_read(&r, line, format!("this runs {w}, which runs `{}` (line {at})", shown(&c))));
-                        }
-                        // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
-                        if depth < 3 && script.len() <= BUNDLE_BYTES {
-                            for (q, name) in called_scripts(&p, &script, project) {
-                                if todo.len() < 200 && seen.insert((line, q.clone())) {
-                                    todo.push((line, q, format!("{w}, which uses {name}"), rule, depth + 1));
+                        if small_file(&p) {
+                            match fs::read(&p) {
+                                Err(_) => out.push(Finding { sev: Sev::Medium, file: r.clone(), line, rule: "not-checked", msg: format!("this runs {w}, which could not be read, so it was not checked"), fix: "check that script's permissions, then scan again".into() }),
+                                Ok(bytes) => {
+                                    let script = String::from_utf8_lossy(&bytes);
+                                    if unread_ext(&p) {
+                                        out.push(not_read(&r, line, format!("this runs {w}")));
+                                    } else if let Some((at, c)) = unread_in_script(&script, is_shell(&p.to_string_lossy(), &script), project) {
+                                        out.push(not_read(&r, line, format!("this runs {w}, which runs `{}` (line {at})", shown(&c))));
+                                    }
+                                    // shortcut: follows 3 levels and 200 scripts per config; raise it if a real attack hides deeper
+                                    if depth < 3 && script.len() <= BUNDLE_BYTES {
+                                        for (q, name) in called_scripts(&p, &script, project) {
+                                            if todo.len() < 200 && seen.insert((line, q.clone())) {
+                                                todo.push((line, q, format!("{w}, which uses {name}"), rule, depth + 1));
+                                            }
+                                        }
+                                    }
+                                    if script.lines().any(line_runs_remote) {
+                                        // the first script may only name the second one, not run it
+                                        out.push(Finding { sev: if depth > 0 { Sev::Medium } else { Sev::High }, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
+                                    } else if let Some((sev, h)) = script_hit(&script, is_shell(&p.to_string_lossy(), &script)) {
+                                        let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
+                                        out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
+                                    }
+                                    if out.len() == before {
+                                        clean_scripts.insert((line, w));
+                                    }
                                 }
                             }
                         }
-                        if script.lines().any(line_runs_remote) {
-                            // the first script may only name the second one, not run it
-                            out.push(Finding { sev: if depth > 0 { Sev::Medium } else { Sev::High }, file: r.clone(), line, rule, msg: format!("this runs {w}, which downloads code and runs it"), fix: "read that script; remove the download or pin and check it".into() });
-                        } else if let Some((sev, h)) = script_hit(&script, is_shell(&p.to_string_lossy(), &script)) {
-                            let (sev, note) = if script.len() > BUNDLE_BYTES { (Sev::Medium, "; it is a large bundle, where ordinary library code can look like this") } else { (sev, "") };
-                            out.push(Finding { sev, file: r.clone(), line, rule: "script-steals-or-hides", msg: format!("this runs {w}, which {} (line {}){note}", h.msg.trim_start_matches("install script "), h.line), fix: "read that script before you open this folder with an agent or editor".into() });
+                    }
+                    // a hook that only runs a project script read clean, or a common formatter/linter/test command, is not worth a MEDIUM
+                    let blocked: std::collections::HashSet<usize> =
+                        out.iter().filter(|g| g.file == r && g.sev >= Sev::Medium && g.rule != "hook-shell").map(|g| g.line).collect();
+                    let hook_cmds: Vec<(usize, String)> =
+                        commands(&r, &n).into_iter().filter(|(_, _, rule)| *rule == "hook-remote-exec").map(|(l, c, _)| (l, c)).collect();
+                    for f in out.iter_mut() {
+                        if f.file != r || f.rule != "hook-shell" || blocked.contains(&f.line) {
+                            continue;
+                        }
+                        let line = f.line;
+                        let cmds: Vec<&String> = hook_cmds.iter().filter(|(l, _)| *l == line).map(|(_, c)| c).collect();
+                        if !cmds.is_empty() && cmds.iter().all(|c| ordinary_hook_command(c, &|w| clean_scripts.contains(&(line, w.to_string())))) {
+                            f.sev = Sev::Low;
                         }
                     }
                 }
@@ -533,6 +565,7 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         }
         if [".md", ".mdc", "rules"].iter().any(|e| name.ends_with(e)) {
             check_hidden_text(&r, &text, &mut out);
+            check_instruction_egress(&r, &text, &mut out);
         }
         let is_yaml = (name.ends_with(".yaml") || name.ends_with(".yml")) && f.iter().any(|c| c == ".continue");
         if is_toml || is_yaml || (name.ends_with(".md") && in_claude_md_dir(f)) {

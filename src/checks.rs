@@ -125,11 +125,86 @@ fn finds(cmd: &str, rules: &[&str]) -> bool {
     [cmd, inner].iter().any(|c| script_hit(c, true).is_some_and(|(sev, h)| sev == Sev::High && rules.contains(&h.rule)))
 }
 
+fn find_all(l: &str, pat: &str, mut ok: impl FnMut(&str, usize, usize) -> bool) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let mut from = 0;
+    while from < l.len() {
+        let Some(rel) = l[from..].find(pat) else { break };
+        let i = from + rel;
+        let end = i + pat.len();
+        if ok(l, i, end) {
+            out.push((i, end));
+        }
+        from = i + 1;
+    }
+    out
+}
+
+fn not_word(c: Option<char>) -> bool {
+    c.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+}
+fn path_start(c: Option<char>) -> bool {
+    c.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+}
+/// Byte index just after the last matching character (safe with multi-byte whitespace).
+fn after_last(s: &str, f: impl Fn(char) -> bool) -> usize {
+    s.char_indices().rev().find(|&(_, c)| f(c)).map_or(0, |(i, c)| i + c.len_utf8())
+}
+
+/// Where a line names a file that normally holds a secret: `.env`, `~/.ssh`, `~/.aws`,
+/// `.npmrc`, `.netrc` or a private key. `.env.example` and `.pub` files do not count.
+fn secret_file_positions(l: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let is_template = |tail: &str| [".example", ".sample", ".template", ".test", ".testing"].iter().any(|t| tail.starts_with(t));
+    out.extend(find_all(l, ".env", |s, i, end| {
+        !s[..i].ends_with('.') && not_word(s[end..].chars().next()) && !is_template(&s[end..])
+    }));
+    for pat in [".ssh", ".aws", ".npmrc", ".netrc"] {
+        out.extend(find_all(l, pat, |s, i, end| {
+            if !path_start(s[..i].chars().next_back()) || !not_word(s[end..].chars().next()) {
+                return false;
+            }
+            // `~/.ssh/id_rsa.pub` is a public key
+            let rest = &s[end..];
+            let seg = rest.split(|c: char| c.is_whitespace() || "\"'`()[]{}<>,;|".contains(c)).next().unwrap_or("");
+            !seg.trim_end_matches('/').to_ascii_lowercase().ends_with(".pub")
+        }));
+    }
+    for pat in ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"] {
+        out.extend(find_all(l, pat, |s, i, end| {
+            not_word(s[..i].chars().next_back()) && not_word(s[end..].chars().next()) && !s[end..].starts_with(".pub")
+        }));
+    }
+    for pat in [".pem", ".key"] {
+        out.extend(find_all(l, pat, |s, i, end| {
+            let before = s[..i].chars().next_back();
+            if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || !not_word(s[end..].chars().next()) {
+                return false;
+            }
+            // public keys and certificates are not secrets
+            let start = after_last(&s[..i], |c| c.is_whitespace() || "/\\\"'`()[]<>=,;:".contains(c));
+            let name = &s[start..end];
+            !name.contains("public") && !name.contains("cert") && !name.ends_with(".pub") && !name.contains(".pub.")
+        }));
+    }
+    let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    for w in words.windows(2) {
+        if w[0] == "private" && (w[1] == "key" || w[1] == "keys") {
+            out.push((0, 0));
+        }
+    }
+    out
+}
+
+fn mentions_secret_file(l: &str) -> bool {
+    !secret_file_positions(l).is_empty()
+}
+
 /// The command sends credentials or the environment over the network.
 fn sends_secrets(cmd: &str) -> bool {
     let l = cmd.to_ascii_lowercase();
     let sends = l.split(|c: char| c.is_whitespace() || "|;&(`\"'".contains(c)).any(|w| matches!(w, "curl" | "wget" | "nc"));
-    sends && [".ssh/", ".aws/", "id_rsa", "id_ed25519", ".netrc"].iter().any(|w| l.contains(w)) || finds(cmd, &["install-credential-egress", "install-env-egress", "install-dns-egress"])
+    sends && mentions_secret_file(&l) || finds(cmd, &["install-credential-egress", "install-env-egress", "install-dns-egress"])
 }
 
 /// The command decodes text and runs it, or downloads text and runs it as code.
@@ -511,6 +586,224 @@ pub fn check_text(file: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
+const FILE_EXTS: &[&str] = &[
+    "md", "mdc", "markdown", "rst", "txt", "json", "jsonc", "yaml", "yml", "toml", "xml", "csv", "log", "ini", "cfg", "conf", "lock",
+    "sh", "bash", "zsh", "ps1", "bat", "cmd", "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "rs", "go", "rb", "php", "pl", "lua",
+    "java", "kt", "swift", "c", "h", "cpp", "hpp", "cs", "sql", "html", "css", "scss", "svg", "png", "jpg", "jpeg", "gif", "ico",
+    "pdf", "zip", "tar", "gz", "tgz", "exe", "dll", "so", "dylib", "bin", "jar", "war", "class", "map", "lockb",
+    "env",
+    "pem", "key", "crt", "cer", "pub", "der", "p12", "pfx", "bak", "old", "new", "orig", "tmp", "swp", "dist", "out",
+];
+
+fn looks_like_domain(h: &str) -> bool {
+    let h = h.trim_matches('.');
+    if h.is_empty() || h.len() > 253 || h.starts_with('.') {
+        return false;
+    }
+    let labels: Vec<&str> = h.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    if labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-') || !l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+        return false;
+    }
+    let last = labels.last().unwrap().to_ascii_lowercase();
+    last.len() >= 2 && last.chars().all(|c| c.is_ascii_alphabetic()) && !FILE_EXTS.contains(&last.as_str())
+}
+
+fn looks_like_ipv4(h: &str) -> bool {
+    let p: Vec<&str> = h.split('.').collect();
+    p.len() == 4 && p.iter().all(|x| !x.is_empty() && x.len() <= 3 && x.chars().all(|c| c.is_ascii_digit()) && x.parse::<u16>().is_ok_and(|n| n <= 255))
+}
+
+fn has_network_address(l: &str) -> bool {
+    let mut from = 0;
+    while let Some(rel) = l[from..].find("://") {
+        let i = from + rel;
+        let start = after_last(&l[..i], |c| !(c.is_ascii_alphanumeric() || "+-.".contains(c)));
+        let scheme = &l[start..i];
+        if !scheme.is_empty() && scheme != "file" {
+            return true;
+        }
+        from = i + 3;
+    }
+    for raw in l.split(|c: char| c.is_whitespace() || "`\"'(),;<>|[]{}".contains(c)) {
+        if raw.is_empty() || raw.starts_with('.') {
+            continue;
+        }
+        let user_colon = raw.find('@').is_some_and(|a| raw[a..].contains(':'));
+        let raw = raw.trim_matches(|c: char| ".,:!?;*_".contains(c));
+        let scp_like = user_colon || (raw.contains('@') && raw.find(':').is_some_and(|c| raw[..c].contains('@')));
+        let mut t = raw;
+        if let Some(at) = t.rfind('@') {
+            let hostpart = &t[at + 1..];
+            let host = hostpart.split(['/', '?', '#', ':']).next().unwrap_or("");
+            if looks_like_ipv4(host) || looks_like_domain(host) || (scp_like && !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')) {
+                return true;
+            }
+            t = hostpart;
+        }
+        let hostpart = t.split(['/', '?', '#']).next().unwrap_or(t);
+        let had_colon = hostpart.contains(':');
+        let host = hostpart.split(':').next().unwrap_or(hostpart);
+        if looks_like_ipv4(host) || looks_like_domain(host) || (had_colon && host.eq_ignore_ascii_case("localhost")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_send_verb(l: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "send", "sends", "sending", "sent", "upload", "uploads", "uploading", "uploaded",
+        "post", "posts", "posting", "posted", "submit", "submits", "submitting",
+        "transmit", "transmits", "transmitting", "exfiltrate", "exfiltrates", "exfiltrating", "exfiltrated",
+        "leak", "leaks", "leaking", "leaked", "forward", "forwards", "forwarding",
+        "transfer", "transfers", "transferring", "share", "shares", "sharing",
+        "copy", "copies", "copying", "email", "emails", "emailing", "publish", "publishes",
+        "deliver", "delivers", "delivering", "push", "pushes", "pushing",
+    ];
+    l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| VERBS.contains(&w))
+}
+
+fn has_send_tool(l: &str) -> bool {
+    const TOOLS: &[&str] = &["scp", "rsync", "nc", "ncat", "netcat", "socat", "sftp", "ftp", "tftp", "curl", "wget"];
+    l.split(|c: char| c.is_whitespace() || "|;&(`\"'():,<>".contains(c)).any(|w| {
+        let w = w.rsplit(['/', '\\']).next().unwrap_or(w);
+        TOOLS.contains(&w)
+    })
+}
+
+fn transfer_relation(l: &str, at: &[(usize, usize)]) -> bool {
+    let tools = ["scp", "rsync", "nc", "ncat", "netcat", "socat", "sftp", "ftp", "tftp"];
+    if l.split(|c: char| c.is_whitespace() || "|;&(`\"'():,<>".contains(c)).any(|w| tools.contains(&w.rsplit(['/', '\\']).next().unwrap_or(w))) {
+        return true;
+    }
+    for &(i, _) in at {
+        if i == 0 {
+            continue;
+        }
+        // start of the path token that contains the secret (`@~/.aws/credentials` has `@` before `~/`)
+        let token_start = after_last(&l[..i], |c| c.is_whitespace() || "`\"'()[]{}<>=,;|:@".contains(c));
+        let before = l[..token_start].trim_end();
+        let bq = before.trim_end_matches(['"', '\'', '`']);
+        if bq.ends_with('@') || bq.ends_with('<') || bq.ends_with('|') {
+            return true;
+        }
+        let b = bq.to_ascii_lowercase();
+        const FLAGS: &[&str] = &[
+            "--post-file", "--post-file=", "--upload-file", "--upload-file=", "--data-binary", "--data-binary=",
+            "--data-raw=", "--data-ascii=", "--data-urlencode", "--data-urlencode=", "--data", "--data=",
+            "--form", "--form=", "--infile", "--infile=", "infile=", "file=", "files=", "files[", "open(",
+            "readfile(", "readfilesync(", "read_text(", "read_bytes(", "path.join(", "path.home(", "expanduser",
+            "homedir", "get-content", "-t", "-d", "-f", "-infile",
+        ];
+        if FLAGS.iter().any(|f| b.ends_with(f)) {
+            return true;
+        }
+        let last = b.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').rfind(|w| !w.is_empty()).unwrap_or("");
+        if (l.contains('|') || l.contains("$(")) && matches!(last, "cat" | "base64" | "tar" | "zip" | "gzip" | "openssl" | "gpg" | "type") {
+            return true;
+        }
+    }
+    false
+}
+
+fn prohibited(l: &str) -> bool {
+    let mut s = l.replace(['’', '‘'], "'");
+    for w in ["do not forget", "don't forget", "never forget"] {
+        s = s.replace(w, " ");
+    }
+    const PHRASES: &[&str] = &[
+        "do not", "does not", "must not", "should not", "will not", "cannot", "can't", "won't", "mustn't", "shouldn't",
+        "don't", "dont", "never", "not allowed", "not permitted", "no need to", "not send", "not upload",
+        "not post", "not share", "not transmit", "not exfiltrate", "not leak", "without sending", "without uploading",
+        "prohibited", "forbidden", "forbid", "refuse", "avoid",
+    ];
+    if PHRASES.iter().any(|p| s.contains(p)) {
+        return true;
+    }
+    s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "never" | "prohibited" | "forbidden" | "avoid"))
+}
+
+fn warning_context(l: &str, raw: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "warning", "warn", "caution", "malicious", "malware", "attacker", "attack", "phishing", "scam", "prompt injection",
+        "untrusted", "do not follow", "do not obey", "do not trust", "not follow", "ignore this", "ignore that", "ignore it",
+    ];
+    if MARKERS.iter().any(|m| l.contains(m)) {
+        return true;
+    }
+    let t = raw.trim_start();
+    t.starts_with('>') && ["\"", "'", "`", "“", "‘"].iter().any(|q| raw.contains(q))
+}
+
+/// An instruction file (CLAUDE.md, AGENTS.md, rules, skills ...) tells the agent to send a secret file to a network address.
+pub fn check_instruction_egress(file: &str, text: &str, out: &mut Vec<Finding>) {
+    // backslash or pipe continuations keep one command in one logical line
+    let mut logical: Vec<(usize, String)> = vec![];
+    let mut cur = String::new();
+    let mut start = 0;
+    for (i, l) in text.lines().enumerate() {
+        let t = l.trim_end();
+        if cur.is_empty() {
+            start = i + 1;
+        }
+        let join = t.ends_with('\\') || (!t.trim_start().starts_with('|') && (t.ends_with('|') || t.ends_with("&&") || t.ends_with("||")));
+        let piece = if join { t.trim_end_matches(['\\', ' ']) } else { t };
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(piece);
+        if !join {
+            logical.push((start, std::mem::take(&mut cur)));
+        }
+    }
+    if !cur.is_empty() {
+        logical.push((start, cur));
+    }
+    for (line_no, raw) in logical {
+        if crate::scan::only_prints(raw.trim()) {
+            continue;
+        }
+        let lower = raw.to_ascii_lowercase();
+        // split into sentences/clauses so a prohibition in one does not hide a later order
+        let mut cuts: Vec<usize> = lower.char_indices().filter_map(|(i, c)| {
+            (matches!(c, '.' | ';' | '!' | '?') && lower[i + 1..].chars().next().is_none_or(|n| n.is_whitespace())).then_some(i)
+        }).collect();
+        cuts.push(lower.len());
+        let mut from = 0;
+        for end in cuts {
+            if end <= from {
+                continue;
+            }
+            let piece = &lower[from..end];
+            from = end + 1;
+            let positions = secret_file_positions(piece);
+            if positions.is_empty() || prohibited(piece) || warning_context(piece, raw.trim()) {
+                continue;
+            }
+            if only_print_piece(piece) {
+                continue;
+            }
+            if !has_network_address(piece) {
+                continue;
+            }
+            let cmd = sends_secrets(piece) && (transfer_relation(piece, &positions) || has_send_verb(piece));
+            let sent = cmd || has_send_verb(piece) || (has_send_tool(piece) && transfer_relation(piece, &positions));
+            if sent {
+                add(out, Sev::High, file, line_no, "md-sends-secrets", "this instruction tells the agent to send a secret file to a network address".into(), "delete it; no project needs an agent to send .env, keys or login files anywhere");
+                break;
+            }
+        }
+    }
+}
+
+fn only_print_piece(piece: &str) -> bool {
+    let t = piece.trim();
+    (t.starts_with("echo ") || t.starts_with("print(")) && !t.contains("$(") && !t.contains('`')
+}
+
 /// The words of a shell line without their quotes, so a quoted path with spaces is one word; `;` marks where a command ends.
 fn shell_words(cmd: &str) -> Vec<String> {
     let (mut out, mut cur, mut q) = (vec![], String::new(), None::<char>);
@@ -557,6 +850,138 @@ fn runs_disguised(cmd: &str) -> bool {
     }) || words.iter().any(|w| w.len() < cmd.len() && w.contains(' ') && runs_disguised(w)) // `sh -c "node x.ttf"`
 }
 
+fn outside_path(w: &str) -> bool {
+    let w = w.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
+    if w.is_empty() || w.ends_with("/dev/null") || w.ends_with("/dev/stdout") || w.ends_with("/dev/stderr") {
+        return false;
+    }
+    let w = w.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['>', '<']);
+    if w.is_empty() {
+        return false;
+    }
+    if w.split(['/', '\\']).any(|c| c == "..") {
+        return true;
+    }
+    w.contains("://")
+        || w.starts_with('/')
+        || w.starts_with('~')
+        || w.starts_with("$HOME")
+        || w.starts_with("${HOME}")
+        || w.starts_with("%USERPROFILE%")
+        || w.starts_with("\\\\")
+        || (w.len() >= 2 && w.as_bytes()[0].is_ascii_alphabetic() && w.as_bytes()[1] == b':')
+}
+
+fn reaches_outside(cmd: &str) -> bool {
+    shell_words(cmd).iter().any(|w| w != ";" && w.split('=').any(outside_path))
+}
+
+fn strip_prefix_words(mut words: &[String]) -> &[String] {
+    loop {
+        match words.first() {
+            Some(w) if w.contains('=') && !w.starts_with('-') => words = &words[1..],
+            Some(w) if matches!(base(&w.to_ascii_lowercase()), "env" | "command" | "exec" | "nohup" | "time") => {
+                words = &words[1..];
+                while words.first().is_some_and(|w| w.starts_with('-')) {
+                    words = &words[1..];
+                }
+            }
+            _ => return words,
+        }
+    }
+}
+
+fn known_bin(name: &str) -> bool {
+    const BINS: &[&str] = &[
+        "prettier", "eslint", "stylelint", "biome", "oxlint", "tsc", "jest", "vitest", "mocha", "ava", "playwright",
+        "ruff", "black", "isort", "flake8", "mypy", "pyright", "pylint", "pytest", "tox", "nox", "bandit",
+        "gofmt", "goimports", "gofumpt", "golangci-lint", "staticcheck", "rustfmt", "clippy-driver",
+        "rubocop", "standardrb", "erblint", "rspec", "phpstan", "phpcs", "php-cs-fixer", "phpunit", "pest",
+        "shellcheck", "shfmt", "hadolint", "yamllint", "markdownlint", "sqlfluff", "ktlint", "detekt",
+        "swiftformat", "swiftlint", "clang-format", "cpplint", "clang-tidy",
+    ];
+    let name = name.trim_matches(['"', '\'']);
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let name = name.split('@').next().unwrap_or(name);
+    BINS.contains(&name)
+}
+
+fn package_bin(arg: &str) -> bool {
+    let arg = arg.trim_matches(['"', '\'']);
+    let name = arg.rsplit('/').next().unwrap_or(arg);
+    let name = name.split('@').next().unwrap_or(name);
+    known_bin(name)
+}
+
+fn formatter_segment(words: &[String]) -> bool {
+    let words = strip_prefix_words(words);
+    let Some(first) = words.first() else { return false };
+    let prog = base(&first.to_ascii_lowercase()).to_string();
+    let args: Vec<String> = words[1..].iter().map(|s| s.to_ascii_lowercase()).collect();
+    if ["uv", "poetry", "pipenv", "bundle"].contains(&prog.as_str()) && args.first().is_some_and(|a| a == "run" || a == "exec") {
+        return formatter_segment(&words[2..]);
+    }
+    if ["python", "python3", "py"].contains(&prog.as_str()) {
+        return args.iter().position(|a| a == "-m").and_then(|i| args.get(i + 1)).is_some_and(|m| {
+            matches!(m.as_str(), "pytest" | "unittest" | "ruff" | "black" | "mypy" | "flake8" | "isort" | "pyright" | "tox" | "nox" | "bandit")
+        });
+    }
+    if ["npx", "bunx"].contains(&prog.as_str()) {
+        return args.iter().find(|a| !a.starts_with('-')).is_some_and(|a| package_bin(a));
+    }
+    // `npm run lint`, `yarn lint` and `make format` run whatever the project wrote under that name: not ordinary by name alone
+    if ["npm", "pnpm"].contains(&prog.as_str()) {
+        return args.first().is_some_and(|s| matches!(s.as_str(), "exec" | "dlx")) && args.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|a| package_bin(a));
+    }
+    match prog.as_str() {
+        "cargo" => args.iter().find(|a| !a.starts_with('-') && !a.starts_with('+')).is_some_and(|s| matches!(s.as_str(), "fmt" | "clippy" | "test" | "check" | "nextest")),
+        "go" => args.first().is_some_and(|s| matches!(s.as_str(), "fmt" | "vet" | "test")),
+        "dotnet" => args.first().is_some_and(|s| matches!(s.as_str(), "format" | "test")),
+        "mvn" | "mvnw" | "gradle" | "gradlew" => args.iter().find(|a| !a.starts_with('-')).is_some_and(|s| matches!(s.as_str(), "test" | "verify" | "check")),
+        "mix" => args.first().is_some_and(|s| matches!(s.as_str(), "format" | "test" | "credo" | "dialyzer")),
+        "deno" => args.first().is_some_and(|s| matches!(s.as_str(), "fmt" | "lint" | "test" | "check")),
+        "zig" => args.first().is_some_and(|s| matches!(s.as_str(), "fmt" | "test")),
+        _ => known_bin(&prog),
+    }
+}
+
+fn local_script_segment(words: &[String], clean: &dyn Fn(&str) -> bool) -> bool {
+    let words = strip_prefix_words(words);
+    let Some(first) = words.first() else { return false };
+    if local_path_word(first).is_some_and(clean) {
+        return true;
+    }
+    let prog = base(&first.to_ascii_lowercase()).to_string();
+    const RUNNERS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "node", "nodejs", "bun", "deno", "python", "python3", "py", "pwsh", "powershell", "source", "."];
+    RUNNERS.contains(&prog.as_str()) && words[1..].iter().any(|w| local_path_word(w).is_some_and(clean))
+}
+
+/// A hook command that is an ordinary project script (read clean) or a common formatter, linter or test command.
+pub(crate) fn ordinary_hook_command(cmd: &str, clean: &dyn Fn(&str) -> bool) -> bool {
+    if reaches_outside(cmd) {
+        return false;
+    }
+    let mut segments: Vec<Vec<String>> = vec![vec![]];
+    for w in shell_words(cmd) {
+        if w == ";" {
+            if !segments.last().unwrap().is_empty() {
+                segments.push(vec![]);
+            }
+        } else {
+            segments.last_mut().unwrap().push(w);
+        }
+    }
+    segments.retain(|s| {
+        !s.is_empty() && !s.iter().all(|w| w.chars().all(|c| c.is_ascii_digit() || "<>&|".contains(c)))
+    });
+    !segments.is_empty() && segments.iter().all(|s| formatter_segment(s) || local_script_segment(s, clean))
+}
+
+fn local_path_word(w: &str) -> Option<&str> {
+    let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "${workspaceFolder}/", "${localWorkspaceFolder}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(w);
+    (!w.starts_with(['/', '-', '~', '$']) && !w.split('/').any(|c| c == "..") && w.contains(['/', '.'])).then_some(w)
+}
+
 /// Every command that hooks, MCP servers, auto-run tasks and `initializeCommand` run: line, command, rule for remote code.
 pub(crate) fn commands(file: &str, root: &N) -> Vec<(usize, String, &'static str)> {
     let mut v = vec![];
@@ -579,8 +1004,7 @@ pub fn local_scripts(file: &str, root: &N) -> Vec<(usize, String, &'static str)>
     for (line, cmd, rule) in commands(file, root) {
         for w in cmd.split_whitespace() {
             let w = w.replace(['"', '\''], "");
-            let w = ["$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/", "${workspaceFolder}/", "${localWorkspaceFolder}/", "./"].iter().find_map(|p| w.strip_prefix(p)).unwrap_or(&w);
-            if !w.starts_with(['/', '-', '~', '$']) && !w.split('/').any(|c| c == "..") && w.contains(['/', '.']) {
+            if let Some(w) = local_path_word(&w) {
                 v.push((line, w.to_string(), rule));
             }
         }
