@@ -101,7 +101,7 @@ The job fails on any HIGH finding and on an incomplete scan (see [Exit codes](#e
 HIGH means fix it now. A remote MCP server without an auth header is LOW (most sign in with OAuth). An `.env*` file missing from `.gitignore` is HIGH only when a secret is seen in it. Secret-named values in `.env.example`-style templates are MEDIUM; known key formats are HIGH anywhere.
 
 Files are picked by name: `.env*`, `.mcp.json`, `mcp.json`, `claude_desktop_config.json`, `.claude.json`,
-`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, `.github/hooks/*.json`, `.github/copilot/*.json`, `.grok/hooks/*.json`, private key files (`*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider*`, `.vscode/tasks.json`, `*.code-workspace`, `devcontainer.json`, `.npmrc`, `.github/hooks/*.json`, `.github/copilot/*.json`, `.grok/hooks/*.json`, private key files (`*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), plus the top-level files of `.claude/` (+ markdown in `commands/`, `skills/`, `agents/`), `.cursor/` (+ `rules/`),
 `.codex/`, `.gemini/`, `.windsurf/`, `.continue/` (+ `mcpServers/`), `.roo/`, `.cline/`, `.zed/`. YAML files in `.continue/` get the secret and download-and-run checks only.
 
 ## Threat model
