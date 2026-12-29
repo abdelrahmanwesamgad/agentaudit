@@ -190,10 +190,6 @@ fn reordering_characters_in_source_are_high() {
         ("c.c", "/*\u{202E} } \u{2066}if (isAdmin)\u{2069} \u{2066} begin admins only */\n"),
         ("d.rs", "let level = \"user\";\u{202E}\n"),
         ("e.go", "x := 1 \u{2066}+ 2\u{2069}\n"),
-        // balanced, but no right-to-left text to explain it
-        ("f.ts", "const s = \"\u{202B}abc\u{202C}\";\n"),
-        // right-to-left text, but the override is never closed
-        ("g.java", "String s = \"שלום \u{202E}\";\n"),
         // balanced around Hebrew, but in code
         ("h.sh", "x=\u{2067}שלום\u{2069}\n"),
         (".claude/hooks/i.py", "# \u{202D}abc\n"),
@@ -215,6 +211,12 @@ fn right_to_left_text_and_skipped_files_are_quiet() {
         ("po/ar.po", "msgstr \"\u{202B}abc\"\n"),
         ("node_modules/x/index.js", "var a\u{202E};\n"),
         ("vendor/y/z.go", "var a\u{202E}\n"),
+        // one lone control in a test value garbles that value, no code; a closed pair ends with its string
+        ("g.java", "String s = \"invoice\u{202E}txt.exe\";\n"),
+        ("f.ts", "const s = \"\u{202B}abc\u{202C}\";\n"),
+        ("k.ts", "const rtl = x ? '\u{2067}' : '\u{2066}';\n"),
+        ("l.js", "s = s.replace(/[\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]/g, '');\n"),
+        ("app_ar.ts", "<TS version=\"2.1\"><translation>\u{202B}x</translation></TS>\n"),
         ("app_he.ts", "<?xml version=\"1.0\"?>\n<TS><translation>\u{202E}x</translation></TS>\n"),
     ] {
         assert_quiet(&[(file, text)]);

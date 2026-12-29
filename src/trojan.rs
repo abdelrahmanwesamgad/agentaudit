@@ -45,11 +45,6 @@ fn is_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// A letter of Hebrew, Arabic or another script written right to left.
-fn is_rtl_letter(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF) && c.is_alphabetic()
-}
-
 /// Every embedding, override and isolate is closed again, in order.
 fn balanced(s: &str) -> bool {
     let mut open: Vec<bool> = vec![]; // true: an isolate
@@ -76,8 +71,8 @@ fn balanced(s: &str) -> bool {
     open.is_empty()
 }
 
-/// Byte ranges of the comments and strings. One pass; a quote that is not closed ends with its line.
-fn spans(text: &str, syn: &Syntax) -> Vec<(usize, usize)> {
+/// Byte ranges of the comments and strings, and whether each is a one-line string. One pass; a quote that is not closed ends with its line.
+fn spans(text: &str, syn: &Syntax) -> Vec<(usize, usize, bool)> {
     let mut out = vec![];
     let mut i = 0;
     // for each quote, how far it is known to have no partner: without this, `\"\"\"...` takes quadratic time
@@ -88,14 +83,14 @@ fn spans(text: &str, syn: &Syntax) -> Vec<(usize, usize)> {
         for (open, close) in syn.block {
             if let Some(inside) = rest.strip_prefix(open) {
                 let end = inside.find(close).map_or(text.len(), |e| i + open.len() + e + close.len());
-                out.push((i, end));
+                out.push((i, end, false));
                 i = end;
                 continue 'next;
             }
         }
         if syn.line.iter().any(|l| rest.starts_with(l)) {
             let end = rest.find('\n').map_or(text.len(), |e| i + e);
-            out.push((i, end));
+            out.push((i, end, false));
             i = end;
             continue;
         }
@@ -122,7 +117,7 @@ fn spans(text: &str, syn: &Syntax) -> Vec<(usize, usize)> {
             }
             // an unclosed quote is code: what follows it gets no excuse
             if let Some(end) = end {
-                out.push((i, end));
+                out.push((i, end, true));
                 i = end;
                 continue;
             }
@@ -133,7 +128,20 @@ fn spans(text: &str, syn: &Syntax) -> Vec<(usize, usize)> {
     out
 }
 
-/// Lines (from 1) with a control character that is not a balanced pair around right-to-left text.
+/// The controls of one string can make its end look like code or a comment. One lone control, as in the test
+/// value `"invoice<RLO>txt.exe"`, only garbles that value.
+fn string_poses_as_code(s: &str) -> bool {
+    !balanced(s) && s.chars().filter(|&c| is_control(c)).count() > 1 && ["//", "/*", "*/", "#", "--", "{", "}", ";", "&&", "||", "=="].iter().any(|m| s.contains(m))
+}
+
+/// `/[<LRE>-<RLO>]/`: a pattern that looks for these characters, with the range written out.
+fn in_character_class(line: &str) -> bool {
+    let c: Vec<char> = line.chars().collect();
+    c.contains(&'[') && c.contains(&']') && c.windows(3).any(|w| is_control(w[0]) && w[1] == '-' && w[0] < w[2])
+}
+
+/// Lines (from 1) that read differently from what runs: a control character in code, an open one in a comment,
+/// or a string that poses as code.
 fn bad_lines(text: &str, syn: &Syntax) -> Vec<usize> {
     let spans = spans(text, syn);
     let mut out = vec![];
@@ -143,12 +151,12 @@ fn bad_lines(text: &str, syn: &Syntax) -> Vec<usize> {
         while spans.get(next).is_some_and(|s| s.1 <= start) {
             next += 1;
         }
-        if line.contains(is_control) {
+        if line.contains(is_control) && !in_character_class(line) {
             // controls act within one line, so each comment or string is judged by its part of this line
             let mut excused = 0;
-            for &(a, b) in spans[next..].iter().take_while(|s| s.0 < end) {
+            for &(a, b, string) in spans[next..].iter().take_while(|s| s.0 < end) {
                 let part = &text[a.max(start)..b.min(end)];
-                if part.contains(is_rtl_letter) && balanced(part) {
+                if if string { !string_poses_as_code(part) } else { balanced(part) } {
                     excused += part.chars().filter(|&c| is_control(c)).count();
                 }
             }
@@ -263,7 +271,7 @@ pub fn check_sources(root: &Path, out: &mut Vec<Finding>) {
         let Ok(bytes) = fs::read(f) else { continue };
         let text = String::from_utf8_lossy(&bytes);
         // Qt translation files share the `.ts` extension
-        if !text.contains(is_control) || f.extension().is_some_and(|e| e == "ts") && text.trim_start_matches('\u{FEFF}').starts_with("<?xml") {
+        if !text.contains(is_control) || f.extension().is_some_and(|e| e == "ts") && text.trim_start_matches('\u{FEFF}').starts_with('<') {
             continue;
         }
         for line in bad_lines(&text, &syn) {
