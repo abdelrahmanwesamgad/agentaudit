@@ -120,6 +120,8 @@ A cloned repo can also ship its own `.claude/settings.json`, hooks and `.mcp.jso
 
 ## Measured on real projects
 
+On 30 December 2026, on 201 popular GitHub projects: v0.1.32 gave 87 HIGH findings in 21 projects, v0.1.33 gives 31 in 9 ([run](https://github.com/abdelrahmanwesamgad/repo-check-comparison/actions/runs/52636249909)). What a sample of them was: [comparison](https://github.com/abdelrahmanwesamgad/repo-check-comparison#false-alarms-on-normal-projects). The older measurement:
+
 On 2026-12-24 I ran it on 115 GitHub projects that were on my Mac: open-source projects I had cloned to contribute to, and my own forks. This is a convenience sample, not a random one, and it contains no known malicious repo, so it measures false positives only, not detection.
 
 | | Projects with a HIGH finding | HIGH | MEDIUM | LOW |

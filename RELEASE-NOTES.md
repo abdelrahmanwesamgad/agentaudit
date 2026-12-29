@@ -1,4 +1,4 @@
-# Unreleased
+# v0.1.33
 
 ## What changed
 
@@ -13,6 +13,8 @@
 - A pattern that looks for private keys (`-----BEGIN (?:RSA )?PRIVATE KEY-----`) is no longer taken for one, and keys that say `REPLACE_ME`, `placeholder`, `example`, `dummy` or `changeme` are placeholders.
 - `gitignore-env` has no finding for env files whose name says example, sample or template (`.env.example`, `.example.env`, `sample.env`, `.env.sample`, `.env.template`, `.env.dist` and the like).
 - `skill-script` does not report copying the environment only to start a program (`spawn(x, { env: { ...process.env } })`, `subprocess.run(x, env=os.environ.copy())`, a loop that copies it into another object). An environment that is copied and then sent is found, also in Python and as form data.
+
+- On [201 popular GitHub projects](https://github.com/abdelrahmanwesamgad/repo-check-comparison/actions/runs/52636249909): 87 HIGH findings in 21 projects before, 31 in 9 after.
 
 ## This can change your CI
 
