@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # our own scanner for install scripts; hook scripts are judged by the same rules
-postscan = { git = "https://github.com/abdelrahmanwesamgad/postscan", rev = "077819af8c28e6935a3d12d23a1c0debcfbe8d25" }
+postscan = { git = "https://github.com/abdelrahmanwesamgad/postscan", rev = "a8928f4b2bb87ada96991de403e7c702dac85089" }
 
 [dev-dependencies]
 tempfile = "3"

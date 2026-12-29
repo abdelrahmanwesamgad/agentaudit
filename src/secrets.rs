@@ -93,7 +93,9 @@ fn is_documentation_value(v: &str) -> bool {
     }
     for (p, ..) in PREFIXES {
         if let Some(rest) = v.strip_prefix(p) {
-            if !rest.is_empty() && (is_repeated_or_masked(rest) || rest.chars().all(|c| matches!(c, 'x' | 'X' | '*' | '.'))) {
+            // `sk-ant-api03-REPLACE_ME`; a whole word between dashes does not happen by chance in a real key
+            let says_so = rest.to_ascii_lowercase().split(['-', '_', '.']).any(|w| ["replace", "placeholder", "example", "dummy", "changeme"].contains(&w));
+            if says_so || !rest.is_empty() && (is_repeated_or_masked(rest) || rest.chars().all(|c| matches!(c, 'x' | 'X' | '*' | '.'))) {
                 return true;
             }
         }
@@ -219,10 +221,15 @@ fn is_self_naming_words(v: &str, key: &str) -> bool {
     words.iter().any(|w| key_words.iter().any(|k| k == w))
 }
 
+/// `-----BEGIN RSA PRIVATE KEY-----`, not the pattern `-----BEGIN (?:RSA )?PRIVATE KEY-----` that looks for it.
+fn has_key_marker(line: &str) -> bool {
+    line.split("-----BEGIN ").skip(1).any(|r| r.split_once("PRIVATE KEY-----").is_some_and(|(kind, _)| kind.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')))
+}
+
 /// Detailed hits for one line. Documentation keys, public keys, references and credentials-free URLs are dropped here.
 pub fn scan_line_hits(line: &str) -> Vec<Hit> {
     let mut out = vec![];
-    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") {
+    if has_key_marker(line) {
         out.push(Hit {
             kind: "private key block".to_string(),
             len: 0,

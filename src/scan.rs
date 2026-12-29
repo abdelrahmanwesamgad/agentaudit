@@ -104,11 +104,11 @@ fn is_example_by_name(rel: &str) -> bool {
     matches!(name.as_str(), ".example.env" | "example.env" | "sample.env" | ".env.sample" | ".env.template" | ".env.dist")
 }
 /// A path whose folder or name says test, tests, fixtures, __tests__ or testdata.
-fn is_test_path(rel: &str) -> bool {
+pub(crate) fn is_test_path(rel: &str) -> bool {
     rel.split('/').any(|part| {
         name_tokens(part)
             .iter()
-            .any(|t| matches!(t.as_str(), "test" | "tests" | "fixtures" | "fixture" | "testdata"))
+            .any(|t| matches!(t.as_str(), "test" | "tests" | "selftests" | "fixtures" | "fixture" | "testdata"))
     })
 }
 /// A file whose name says it holds a private key: `*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`.
@@ -163,17 +163,43 @@ pub(crate) fn script_hit_skill(script: &str, shell: bool) -> Option<(Sev, postsc
     script_hit_with(script, shell, true)
 }
 
-/// The last of `words` in `text`, as a position.
-fn last_of(text: &str, words: &[&str]) -> Option<usize> {
-    words.iter().filter_map(|w| text.rfind(w)).max()
+/// `before` ends directly inside the arguments of a call that starts a program: `spawn(x, {`, not `fetch(u, {` or
+/// `spawn(x, [JSON.stringify(`.
+fn starts_child(before: &str) -> bool {
+    let mut closed = 0;
+    let open = before.bytes().enumerate().rev().find_map(|(i, b)| {
+        match b {
+            b')' => closed += 1,
+            b'(' if closed > 0 => closed -= 1,
+            b'(' => return Some(i),
+            _ => {}
+        }
+        None
+    });
+    let Some(open) = open else { return false };
+    let called = before[..open].rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))).next().unwrap_or("").to_ascii_lowercase();
+    ["spawn", "exec", "fork", "popen", "subprocess."].iter().any(|w| called.contains(w))
 }
 
-/// `before` ends inside a call that starts a program, not one that sends something.
-fn starts_child(before: &str) -> bool {
-    let low = before.to_ascii_lowercase();
-    let Some(child) = last_of(&low, &["spawn", "exec", "fork(", "subprocess", "popen("]) else { return false };
-    let open = |c| low[child..].matches(c).count();
-    open('(') > open(')') && Some(child) > last_of(&low, &["fetch", "stringify", "dumps", "body", "data", "post", "axios", "request", "send", "urlopen", "write"])
+/// `for (const [k, v] of Object.entries(process.env)) env[k] = v;` copies the variables into another object.
+/// Returns that object's name.
+fn copied_into(loop_text: &str) -> Option<&str> {
+    let (head, body) = loop_text.split_once("Object.entries(process.env)")?;
+    let names = head.trim_end().strip_suffix(" of")?.rsplit_once('[')?.1.split_once(']')?.0;
+    let (k, v) = names.split_once(',')?;
+    let (left, right) = body.split_once(&format!("[{}]", k.trim()))?;
+    let value = right.trim_start().strip_prefix('=')?.trim_start().strip_prefix(v.trim())?;
+    // nothing else may happen to the value: `out += v` or `send(v)`
+    let plain = !left.contains("+=") && !left.contains(".push(") && !value.lines().next().unwrap_or("").contains(v.trim());
+    let name = left.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next()?;
+    (plain && !name.is_empty() && value.starts_with([';', '\n', ' ', '}', '\r'])).then_some(name)
+}
+
+/// The copy is turned into text or sent under its new name.
+fn is_sent(code: &str, name: &str) -> bool {
+    let all = squeezed(code);
+    ["stringify(", "body:", "data:", "Object.entries(", "Object.values(", "URLSearchParams("].iter().any(|c| all.contains(&format!("{c}{name}")))
+        || [".post(", ".put(", "fetch("].iter().any(|c| all.split(c).skip(1).any(|r| r.split(';').next().unwrap_or("").contains(name)))
 }
 
 fn squeezed(text: &str) -> String {
@@ -203,6 +229,14 @@ fn without_child_env(code: &str) -> String {
     let mut rest = 0;
     for (i, all) in code.match_indices("process.env").chain(code.match_indices("os.environ")).collect::<std::collections::BTreeMap<_, _>>() {
         let after = &code[i + all.len()..];
+        let line_start = code[..i].rfind('\n').map_or(0, |n| n + 1);
+        let loop_end = code[i..].match_indices('\n').nth(3).map_or(code.len(), |(n, _)| i + n);
+        if copied_into(&code[line_start..loop_end]).is_some_and(|name| !is_sent(code, name)) {
+            out.push_str(&code[rest..i]);
+            out.push_str("child_env");
+            rest = i + all.len();
+            continue;
+        }
         if after.starts_with('[') || after.starts_with('.') && !after.starts_with(".copy()") {
             continue;
         }

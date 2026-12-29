@@ -275,7 +275,11 @@ pub fn check_sources(root: &Path, out: &mut Vec<Finding>) {
             continue;
         }
         for line in bad_lines(&text, &syn) {
-            out.push(finding(Sev::High, rel(f), line, "trojan-source", "direction-changing characters in source code: this line reads differently from what the computer runs", "delete the characters, then read the line again; do not trust a review made before that"));
+            // test data for exactly this attack is normal in compilers and linters
+            // and nobody reviews a line of a build output by eye
+            let long = text.lines().nth(line - 1).is_some_and(|l| l.len() > 5000);
+            let sev = if long || crate::scan::is_test_path(&rel(f)) { Sev::Medium } else { Sev::High };
+            out.push(finding(sev, rel(f), line, "trojan-source", "direction-changing characters in source code: this line reads differently from what the computer runs", "delete the characters, then read the line again; do not trust a review made before that"));
         }
     }
 }
