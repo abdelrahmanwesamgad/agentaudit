@@ -164,7 +164,7 @@ All secrets in `tests/fixtures` are fake (`sk-fake-DEMO-...`).
 
 ## Author
 
-Abdelrahman Wesam Gad, [abdelrahmangad.com](https://abdelrahmangad.com). AI agents, mainly Claude Code, write most of the code.
+Abdelrahman Wesam Gad, also known as Abdelrahman Gad, builds robots and software and does security research. He is the founder of Leonis. More: [abdelrahmangad.com/about](https://abdelrahmangad.com/about). AI agents, mainly Claude Code, write most of the code.
 
 ## License
 
