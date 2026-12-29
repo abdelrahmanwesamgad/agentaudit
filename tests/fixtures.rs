@@ -96,7 +96,7 @@ fn normal_setups_are_not_high() {
     w(".env.example", "DJANGO_SECRET_KEY=local-only-change-me\n");
     let f = scan(d.path());
     let sev = |rule: &str| f.iter().find(|x| x.rule == rule).unwrap().sev;
-    assert!(sev("mcp-no-auth") == Sev::Low && sev("gitignore-env") == Sev::Medium && sev("secret-possible") == Sev::Medium, "{f:?}");
+    assert!(sev("mcp-no-auth") == Sev::Low && sev("gitignore-env") == Sev::Medium && sev("secret-possible") == Sev::Low, "{f:?}");
     assert!(f.iter().all(|x| x.sev != Sev::High), "{f:?}");
 
     // the same files with a real-looking key are

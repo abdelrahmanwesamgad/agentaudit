@@ -6,11 +6,18 @@
 - HTML comments in instruction files that order the agent to read or send secrets, use an address, run commands or keep something from you are HIGH (`md-hidden-order`). So is a visible order that uses a secret file or an address and says to hide it (`md-hides-from-user`). `SKILL.md` in the skills of other agents is now read.
 - Bidirectional control characters that reorder source code ("Trojan Source") are HIGH (`trojan-source`).
 - Hooks that run a `package.json` script are judged by the script itself: HIGH, LOW or MEDIUM.
+- `secret` rules report fewer HIGH findings. Documentation keys (`AKIA...EXAMPLE`, `sk-xxxx`, repeated or masked values), public keys, secret-store references (`op://`, `vault:`, `aws-sm://`, `gcp-sm://`, `doppler`, `${VAR}`, `$(cmd)`, `{{ x }}`, `<placeholder>`) and http(s) addresses without a password are not reported.
+- Values made of ordinary self-naming words (`wifi_password`, `the-api-key`, `changeme`) and secret-named assignments on commented-out lines of example files are LOW.
+- Secret-named assignments in example files (`.env.example`, `.example.env`, `example.env`, `sample.env`, `.env.sample`, `.env.template`, `.env.dist`, `*.example`) and test, fixture, `__tests__` or `testdata` paths are LOW with `default value in an example file: change it before use`. Values in a known provider format (`sk-ant-`, `sk-proj-`, `ghp_`, `github_pat_`, `AKIA`, `xoxb-`, `AIza` outside Firebase configs, `glpat-`, `npm_`, private key blocks) stay HIGH in example files and are MEDIUM in test folders.
+- Google API keys (`AIza...`) inside a Firebase web configuration (same line or object with `authDomain`, `projectId` or `storageBucket`) are LOW and described as public by design.
+- `gitignore-env` has no finding for env files whose name says example, sample or template (`.env.example`, `.example.env`, `sample.env`, `.env.sample`, `.env.template`, `.env.dist` and the like).
+- `skill-script` does not report copying the environment only to start a program (`spawn(x, { env: { ...process.env } })`, `subprocess.run(x, env=os.environ.copy())`).
 
 ## This can change your CI
 
 - Source files are now read too. A project that keeps direction-changing characters in code on purpose, such as test data for a compiler or linter, now fails.
 - A hook such as `npm run lint` that was MEDIUM can become LOW or HIGH.
+- HIGH secret findings in example files, test fixtures, documentation and ordinary self-naming values are now LOW or absent. Known provider keys in test folders are MEDIUM and remain HIGH in example files.
 
 # v0.1.32
 

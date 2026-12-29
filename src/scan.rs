@@ -1,7 +1,7 @@
 //! File discovery (by name only) and orchestration. Reads files; never executes or connects.
 use crate::checks::{check_hidden_text, check_instruction_egress, check_json, check_on_enter, check_text, commands, hook_danger, is_bad, local_path_word, local_scripts, mise_commands, ordinary_hook_command, runs_remote};
 use crate::{json, npm, orders, toml, trojan};
-use crate::secrets::scan_line;
+use crate::secrets::{scan_line, scan_line_hits};
 use crate::{Finding, Sev};
 use std::collections::HashMap;
 use std::fs;
@@ -73,9 +73,43 @@ fn shown(cmd: &str) -> String {
 fn is_env(n: &str) -> bool {
     n == ".env" || n.starts_with(".env.") || n.ends_with(".env")
 }
+fn name_tokens(n: &str) -> Vec<String> {
+    n.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
+}
 fn is_env_template(n: &str) -> bool {
-    // templates, and the test env files frameworks commit on purpose (`.env.test`)
-    [".example", ".sample", ".template", ".test", ".testing"].iter().any(|e| n.ends_with(e))
+    // templates are meant to be committed: `.env.example`, `.example.env`, `sample.env`,
+    // `.env.template`, `.env.dist`, and the test env files frameworks keep (`.env.test`)
+    let l = n.to_ascii_lowercase();
+    let tokens = name_tokens(&l);
+    ["example", "sample", "template", "dist", "test", "testing"]
+        .iter()
+        .any(|w| tokens.iter().any(|t| t == w))
+        || [".example", ".sample", ".template", ".test", ".testing"].iter().any(|e| l.ends_with(e))
+}
+/// A file that is an example by its own name or by its folder (`examples/`, `fixtures/` ...).
+fn is_example_by_name(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    if name.ends_with(".example") {
+        return true;
+    }
+    let tokens = name_tokens(&name);
+    let is_env_name = name == ".env" || name.starts_with(".env.") || name.ends_with(".env");
+    if is_env_name && tokens.iter().any(|t| ["example", "sample", "template", "dist"].contains(&t.as_str())) {
+        return true;
+    }
+    matches!(name.as_str(), ".example.env" | "example.env" | "sample.env" | ".env.sample" | ".env.template" | ".env.dist")
+}
+/// A path whose folder or name says test, tests, fixtures, __tests__ or testdata.
+fn is_test_path(rel: &str) -> bool {
+    rel.split('/').any(|part| {
+        name_tokens(part)
+            .iter()
+            .any(|t| matches!(t.as_str(), "test" | "tests" | "fixtures" | "fixture" | "testdata"))
+    })
 }
 /// A file whose name says it holds a private key: `*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`.
 fn is_key_file(n: &str) -> bool {
@@ -122,9 +156,80 @@ fn has_tasks(p: &Path) -> bool {
 /// login file counts as HIGH only on a line that opens it or builds its path; elsewhere it is MEDIUM.
 /// So is sending the machine name: "Claude finished on my-laptop" notifications do that.
 pub fn script_hit(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hit)> {
+    script_hit_with(script, shell, false)
+}
+
+pub(crate) fn script_hit_skill(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hit)> {
+    script_hit_with(script, shell, true)
+}
+
+/// The last of `words` in `text`, as a position.
+fn last_of(text: &str, words: &[&str]) -> Option<usize> {
+    words.iter().filter_map(|w| text.rfind(w)).max()
+}
+
+/// `before` ends inside a call that starts a program, not one that sends something.
+fn starts_child(before: &str) -> bool {
+    let low = before.to_ascii_lowercase();
+    let Some(child) = last_of(&low, &["spawn", "exec", "fork(", "subprocess", "popen("]) else { return false };
+    let open = |c| low[child..].matches(c).count();
+    open('(') > open(')') && Some(child) > last_of(&low, &["fetch", "stringify", "dumps", "body", "data", "post", "axios", "request", "send", "urlopen", "write"])
+}
+
+fn squeezed(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Every use of the copy `name` hands it to a child process or changes one variable in it.
+fn only_for_children(code: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    code.match_indices(name).filter(|(i, _)| {
+        let after = code[i + name.len()..].chars().next();
+        !code[..*i].ends_with(|c| word(c) || c == '.') && !after.is_some_and(word)
+    }).all(|(i, _)| {
+        let (before, after) = (&code[..i], squeezed(code[i + name.len()..].lines().next().unwrap_or("")));
+        let given = squeezed(before.lines().last().unwrap_or(""));
+        let sets = after.strip_prefix('.').is_some_and(|r| r.trim_start_matches(word).starts_with('=') && !r.contains("=="));
+        sets || after.starts_with('[') || after.starts_with('=') || [".setdefault(", ".update(", ".pop("].iter().any(|m| after.starts_with(m))
+            || (given.ends_with("env=") || given.ends_with("env:") || name == "env") && starts_child(before)
+    })
+}
+
+/// The script without the places that copy the environment only to start a program with it
+/// (`spawn(x, { env: { ...process.env } })`, `subprocess.run(x, env=os.environ.copy())`). Everything else stays, so
+/// that an environment which is sent is still seen.
+fn without_child_env(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut rest = 0;
+    for (i, all) in code.match_indices("process.env").chain(code.match_indices("os.environ")).collect::<std::collections::BTreeMap<_, _>>() {
+        let after = &code[i + all.len()..];
+        if after.starts_with('[') || after.starts_with('.') && !after.starts_with(".copy()") {
+            continue;
+        }
+        let mut before = code[..i].trim_end();
+        while let Some(b) = ["...", "**", "{", "dict(", "Object.assign({},"].iter().find_map(|w| before.strip_suffix(w)) {
+            before = b.trim_end();
+        }
+        let line = before.lines().last().unwrap_or("").trim();
+        let assigned = line.strip_suffix('=').map(|l| l.trim_end().trim_start_matches("const ").trim_start_matches("let ").trim_start_matches("var ").trim());
+        let quiet = match assigned {
+            Some(name) if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !(name == "env" && starts_child(before)) => only_for_children(code, name),
+            _ => (line.ends_with("env:") || line.ends_with("env=")) && starts_child(before),
+        };
+        if quiet {
+            out.push_str(&code[rest..i]);
+            out.push_str("child_env");
+            rest = i + all.len();
+        }
+    }
+    out + &code[rest..]
+}
+
+fn script_hit_with(script: &str, shell: bool, skill: bool) -> Option<(Sev, postscan::rules::Hit)> {
     let only = |keep: &dyn Fn(&str) -> bool| script.lines().map(|l| if keep(l) { l } else { "" }).collect::<Vec<_>>().join("\n");
     let hits = |t: &str| postscan::rules::check_script_text(t).into_iter().chain(shell.then(|| postscan::rules::check_shell(t)).into_iter().flatten()).filter(|h| SCRIPT_RULES.contains(&h.rule)).collect::<Vec<_>>();
     let code = only(&|l| !l.trim_start().starts_with(['#', '*']) && !l.trim_start().starts_with("//"));
+    let code = if skill { without_child_env(&code) } else { code };
     let mut found = hits(&code);
     if let Some(i) = found.iter().position(|h| !matches!(h.rule, "install-credential-egress" | "install-identity-egress")) {
         return Some((Sev::High, found.swap_remove(i)));
@@ -136,11 +241,6 @@ pub fn script_hit(script: &str, shell: bool) -> Option<(Sev, postscan::rules::Hi
     };
     let opened = code.lines().map(|l| if opens(l) { l } else { "" }).collect::<Vec<_>>().join("\n") + "\nfetch(";
     Some(hits(&opened).into_iter().find(|h| h.rule == "install-credential-egress").map_or((Sev::Medium, named), |h| (Sev::High, h)))
-}
-
-fn is_test(rel: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    name.starts_with("test_") || [".test.", ".spec.", "_test."].iter().any(|t| name.contains(t))
 }
 
 /// `echo "Install it with: curl … | sh" >&2` prints the command.
@@ -354,7 +454,7 @@ fn check_skill_script(file: &str, dir: &Path, text: &str, out: &mut Vec<Finding>
     } else if let Some((line, cmd)) = unread_in_script(text, is_shell(file, text), dir) {
         out.push(not_read(file, line, format!("a script of this skill runs `{}`", shown(&cmd))));
     }
-    let (sev, line, what) = if let Some((sev, h)) = script_hit(text, is_shell(file, text)) {
+    let (sev, line, what) = if let Some((sev, h)) = script_hit_skill(text, is_shell(file, text)) {
         let sure = h.rule != "install-runs-download" && text.len() <= BUNDLE_BYTES;
         (if sure { sev } else { Sev::Medium }, h.line, h.msg.trim_start_matches("install script ").to_string())
     } else if let Some(i) = text.lines().position(line_runs_remote) {
@@ -478,7 +578,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             } else if !SKIP_DIRS.contains(&name.as_str()) {
                 walk(&p, out);
             }
-        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_mise(&p) || is_env(&name) || name.starts_with(".aider") || is_key_file(&name)) && (small_file(&p) || unchecked_config(&p)) {
+        } else if (NAMES.contains(&name.as_str()) || has_tasks(&p) || hook_file(&p) || is_mise(&p) || is_env(&name) || name.ends_with(".example") || name.starts_with(".aider") || is_key_file(&name)) && (small_file(&p) || unchecked_config(&p)) {
             out.push(p);
         }
     }
@@ -548,6 +648,135 @@ pub fn checked(root: &Path) -> usize {
     targets(root).iter().filter(|f| (root.is_file() || small_file(f)) && f.is_file() && fs::File::open(f).is_ok()).count()
 }
 
+fn firebase_marker(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    ["authdomain", "projectid", "storagebucket", "auth_domain", "project_id", "storage_bucket"]
+        .iter()
+        .any(|m| l.contains(m))
+}
+
+/// Byte ranges of the lines of `text` (without their newline).
+fn line_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let mut start = 0;
+    for chunk in text.split_inclusive('\n') {
+        let end = start + chunk.trim_end_matches(['\n', '\r']).len();
+        out.push((start, end));
+        start += chunk.len();
+    }
+    if out.is_empty() {
+        out.push((0, 0));
+    }
+    out
+}
+
+/// Whether the enclosing brace-delimited object(s) of one line carry a Firebase web config field.
+fn enclosing_objects_have_firebase(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut stack = vec![];
+    let mut i = 0;
+    while i < start && i < bytes.len() {
+        match bytes[i] {
+            b'{' => stack.push(i),
+            b'}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let bounds: Vec<usize> = stack.iter().rev().copied().collect();
+    for open in bounds {
+        let mut depth = 0usize;
+        let mut j = open;
+        let mut close = None;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(j + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            // stop looking in a sibling block that starts after our line when we already left it
+            if j > end && depth == 0 {
+                break;
+            }
+            j += 1;
+        }
+        if let Some(close) = close {
+            if firebase_marker(&text[open..close]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A YAML/indented mapping block around the line.
+fn indented_block_has_firebase(text: &str, ranges: &[(usize, usize)], idx: usize) -> bool {
+    let line = &text[ranges[idx].0..ranges[idx].1];
+    if !line.contains(':') && !line.contains('=') {
+        return false;
+    }
+    let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let mut lo = idx;
+    while lo > 0 {
+        let prev = &text[ranges[lo - 1].0..ranges[lo - 1].1];
+        if prev.trim().is_empty() {
+            lo -= 1;
+            continue;
+        }
+        let ind = prev.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        if ind < indent {
+            break;
+        }
+        lo -= 1;
+        if idx - lo > 20 {
+            break;
+        }
+    }
+    let mut hi = idx;
+    while hi + 1 < ranges.len() && hi - idx < 20 {
+        let next = &text[ranges[hi + 1].0..ranges[hi + 1].1];
+        if next.trim().is_empty() {
+            hi += 1;
+            continue;
+        }
+        let ind = next.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        if ind < indent {
+            break;
+        }
+        hi += 1;
+    }
+    let block = &text[ranges[lo].0..ranges[hi].1];
+    firebase_marker(block)
+}
+
+/// Whether an apiKey line sits in a Firebase web configuration (`authDomain`, `projectId` or `storageBucket`).
+fn in_firebase_config(text: &str, ranges: &[(usize, usize)], idx: usize, name: &str) -> bool {
+    let (start, end) = ranges[idx];
+    let line = &text[start..end];
+    if firebase_marker(line) || enclosing_objects_have_firebase(text, start, end) {
+        return true;
+    }
+    if is_env(name) {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("firebase")
+            && ["auth_domain", "project_id", "storage_bucket", "authdomain", "projectid", "storagebucket"]
+                .iter()
+                .any(|m| lower.contains(m))
+        {
+            return true;
+        }
+    }
+    indented_block_has_firebase(text, ranges, idx)
+}
+
 pub fn scan(root: &Path) -> Vec<Finding> {
     let files = targets(root);
     let config = config_dir(root);
@@ -590,14 +819,21 @@ pub fn scan(root: &Path) -> Vec<Finding> {
         let mise = is_mise(f);
         let docs = in_claude_md_dir(f) || is_script(f) || has_tasks(f) || name.ends_with("devcontainer.json") || envrc || mise;
         let key_file = is_key_file(&name);
-        for (i, l) in text.lines().enumerate() {
-            for (kind, len, strong) in scan_line(l) {
+        let example_name = is_example_by_name(&r);
+        let test_path = is_test_path(&r);
+        let example_ctx = example_name || test_path || in_sample_dir(&r);
+        let lines: Vec<&str> = text.lines().collect();
+        let ranges = line_ranges(&text);
+        for (i, l) in lines.iter().enumerate() {
+            let line = *l;
+            for hit in scan_line_hits(line) {
+                let kind = hit.kind.as_str();
                 // in a key file only a real private key marker counts
                 if key_file && kind != "private key block" {
                     continue;
                 }
                 // skill docs are full of `API_KEY="your-key"` examples: only known key formats count there
-                if docs && (!strong || kind == "secret-named assignment") {
+                if docs && (!hit.strong || (kind == "secret-named assignment" && !example_ctx)) {
                     continue;
                 }
                 // agent instructions show code: `period_key = "…"` or `this.token = load()` names no secret.
@@ -606,23 +842,40 @@ pub fn scan(root: &Path) -> Vec<Finding> {
                     continue;
                 }
                 // a script that looks for keys names the marker; a real key has its text on the next line
-                let next = || text.lines().nth(i + 1).is_some_and(|n| n.trim().len() >= 40 && n.trim().chars().all(|c| c.is_ascii_alphanumeric() || "+/=\\\"',".contains(c)));
-                if is_script(f) && kind == "private key block" && l.len() < 200 && !next() {
+                let next = || lines.get(i + 1).is_some_and(|n| n.trim().len() >= 40 && n.trim().chars().all(|c| c.is_ascii_alphanumeric() || "+/=\\\"',".contains(c)));
+                if is_script(f) && kind == "private key block" && line.len() < 200 && !next() {
                     continue;
                 }
-                let (sev, rule, fix) = if env_ignored {
+                let firebase = hit.google && in_firebase_config(&text, &ranges, i, &name);
+                let (sev, rule, fix) = if firebase {
+                    (Sev::Low, "secret-possible", "public by design: a Firebase web config key identifies the project and is meant to be public; add API key restrictions or App Check if you want it limited")
+                } else if env_ignored {
                     (Sev::Low, "secret-in-ignored-env", "ok if never committed; note any agent run here can read it")
                 } else if key_file && in_sample_dir(&r) {
                     (Sev::Low, "secret", "ok if this is a throwaway test key; remove it if it was ever real")
-                } else if strong && (is_env_template(&name) && kind == "secret-named assignment" || is_script(f) && is_test(&r)) {
-                    // only the variable's name says secret, and a template is where placeholders live; tests hold made-up keys
-                    (Sev::Medium, "secret-possible", "make sure this is a placeholder; if it is real, rotate it")
-                } else if strong {
+                } else if hit.strong && kind != "secret-named assignment" || hit.provider {
+                    if test_path {
+                        (Sev::Medium, "secret-possible", "known key format in a test folder; make sure it is a throwaway test key, and rotate it if it was ever real")
+                    } else {
+                        (Sev::High, "secret", "rotate the key, move it to your OS keychain or env, reference it by name")
+                    }
+                } else if hit.strong && example_ctx {
+                    (Sev::Low, "secret-possible", "default value in an example file: change it before use")
+                } else if hit.self_words {
+                    (Sev::Low, "secret-possible", "this value names itself; replace it with a real secret or remove the line")
+                } else if hit.strong {
                     (Sev::High, "secret", "rotate the key, move it to your OS keychain or env, reference it by name")
                 } else {
                     (Sev::Medium, "secret-possible", "check whether this is a secret; if so rotate and move it out")
                 };
-                out.push(Finding { sev, file: r.clone(), line: i + 1, rule, msg: format!("{kind} ({len} chars)"), fix: fix.into() });
+                let msg = if kind == "secret-named assignment" && example_ctx && !hit.provider && !env_ignored && !firebase {
+                    format!("{kind} ({len} chars): default value in an example file: change it before use", len = hit.len)
+                } else if firebase {
+                    format!("{kind} ({len} chars): public by design (Firebase web configuration)", len = hit.len)
+                } else {
+                    format!("{kind} ({len} chars)", len = hit.len)
+                };
+                out.push(Finding { sev, file: r.clone(), line: i + 1, rule, msg, fix: fix.into() });
             }
         }
         if is_script(f) || unread_ext(f) {
@@ -744,10 +997,9 @@ pub fn scan(root: &Path) -> Vec<Finding> {
     }).collect();
     let mut k = keep.into_iter();
     out.retain(|_| k.next().unwrap());
-    // a sample can excuse a made-up secret or a broken MCP config, never a known key format or code that runs
+    // a sample can excuse a broken MCP config, never a known key format or code that runs
     for f in out.iter_mut() {
-        let excusable = matches!(f.rule, "gitignore-env" | "mcp-literal-secret" | "mcp-broad-root" | "mcp-cleartext")
-            || f.rule == "secret" && f.msg.starts_with("secret-named assignment");
+        let excusable = matches!(f.rule, "gitignore-env" | "mcp-literal-secret" | "mcp-broad-root" | "mcp-cleartext");
         if f.sev == Sev::High && excusable && in_sample_dir(&f.file) {
             f.sev = Sev::Medium;
         }

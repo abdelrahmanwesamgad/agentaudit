@@ -68,7 +68,7 @@ fn an_env_file_in_an_examples_folder_is_not_high() {
 #[test]
 fn a_production_env_file_is_still_high() {
     let d = repo();
-    write(d.path(), ".env", "REDIS_PASSWORD=made_up_pass\n");
+    write(d.path(), ".env", "REDIS_PASSWORD=R7k9Lm2Xp4Qz\n");
     let f = scan(d.path());
     assert!(high(&f, ".env").contains(&"gitignore-env"), "{f:?}");
 }
