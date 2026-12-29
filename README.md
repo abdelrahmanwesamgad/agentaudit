@@ -28,6 +28,8 @@ curl -fsSL --remote-name-all https://github.com/abdelrahmanwesamgad/agentaudit/r
 shasum -a 256 -c agentaudit-$t.tar.gz.sha256 && tar -xzf agentaudit-$t.tar.gz && ./agentaudit --version
 ```
 
+With the GitHub CLI you can also check that the file was built from this repository: `gh attestation verify agentaudit-$t.tar.gz -R abdelrahmanwesamgad/agentaudit`
+
 Then put it on your PATH, so `agentaudit scan path/to/repo` works from any folder:
 
 ```bash

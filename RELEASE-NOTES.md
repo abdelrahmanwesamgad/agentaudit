@@ -1,10 +1,16 @@
-# Unreleased
+# v0.1.32
 
 ## What changed
 
 - Private key files in the project (`*.pem`, `*.key`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`) with a `-----BEGIN ... PRIVATE KEY-----` line are reported HIGH under the existing `secret` rule, LOW under test, fixture, testdata or example folders. Public keys and certificates stay quiet.
 - Instruction files (`CLAUDE.md`, `AGENTS.md`, rules, skills ...) that tell the agent to send `.env`, `~/.ssh`, `~/.aws`, `.npmrc`, `.netrc` or a private key to a network address are HIGH (`md-sends-secrets`). Prohibitions, quoted warnings and harmless commands stay quiet.
 - Hooks that run a clean project script, or a common formatter, linter or test command, are LOW `hook-shell` instead of MEDIUM. `npm run`, `yarn`, `make`, unknown commands and commands reaching outside the project stay MEDIUM; HIGH rules are unchanged.
+
+The first two were found by the [comparison](https://github.com/abdelrahmanwesamgad/repo-check-comparison), where v0.1.31 missed them; the third was a false alarm there.
+
+## This can change your CI
+
+On 201 popular projects, v0.1.32 reports 17 private keys in 6 projects that v0.1.31 did not read, and 34 of 53 hook warnings became LOW.
 
 # v0.1.30
 
